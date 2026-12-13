@@ -54,6 +54,34 @@ class Target:
     timeout: float | None = None
     retries: int = 0
     retry_delay: float = 5
+    _warnings: list[str] = field(default_factory=list, init=False, repr=False)
+
+    def warn(self, message: str) -> None:
+        """Record a warning alongside this target's current task result.
+
+        Call this inside a task passed to `Run.each`. The runner prints the
+        messages in call order, including when the task subsequently fails.
+        Each message counts toward the warning total in the recap.
+
+        Args:
+            message: Diagnostic text for the operator. Output is condensed to
+                a single line of up to 400 characters. Omit secrets.
+
+        Returns:
+            None. The task must still return its own boolean change flag.
+            Warnings alone leave the target eligible for subsequent tasks.
+
+        Example:
+            if "owner" not in target.vars:
+                target.warn("No owner configured for this deployment")
+        """
+        self._warnings.append(message)
+
+    def _take_warnings(self) -> tuple[str, ...]:
+        """Collect this task's messages and clear them for the next task."""
+        warnings = tuple(self._warnings)
+        self._warnings.clear()
+        return warnings
 
     def command(
         self,
