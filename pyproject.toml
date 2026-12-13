@@ -7,6 +7,9 @@ license = "MIT"
 license-files = ["LICENSE"]
 dependencies = ["cappa>=0.33.0", "rich>=14"]
 
+[project.scripts]
+pybarge = "pybarge.cli:main"
+
 [dependency-groups]
 dev = [
     "pyrefly>=1.5.3",
