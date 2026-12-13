@@ -37,6 +37,10 @@ class Target:
             including connection time. Each call gets its own limit. The
             default `None` imposes no time limit. A timeout stops the local
             process group, but the remote command may still be running.
+        retries: Extra attempts for the entire task after an exception.
+            Defaults to zero. Task overrides apply to the target passed to
+            `Run.each` and leave the inventory values in `Run.targets` intact.
+        retry_delay: Seconds between attempts. Defaults to five.
 
     Playbooks receive ready-to-use targets. The private `_transport` argument
     connects each target to the controller's shared SSH and rsync operations.
@@ -48,6 +52,8 @@ class Target:
     vars: Vars = field(repr=False)
     _transport: Transport = field(repr=False)
     timeout: float | None = None
+    retries: int = 0
+    retry_delay: float = 5
 
     def command(
         self,
