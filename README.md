@@ -223,3 +223,9 @@ run = Run(inventory, groups=["servers"], targets=["web*"])
 playbook(run)
 raise SystemExit(run.recap())
 ```
+
+## Examples
+
+Run each example from its own directory.
+
+- [Check SSH access](examples/00-probe/)
