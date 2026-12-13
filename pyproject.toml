@@ -2,6 +2,7 @@
 name = "pybarge"
 version = "0.1.0"
 description = "Agentless deployments in Python using OpenSSH and rsync"
+readme = "README.md"
 requires-python = ">=3.15"
 license = "MIT"
 license-files = ["LICENSE"]
