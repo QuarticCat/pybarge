@@ -230,3 +230,4 @@ Run each example from its own directory.
 
 - [Check SSH access](examples/00-probe/)
 - [Publish two sites on one host](examples/01-sites/)
+- [Start, verify and stop workers](examples/02-workers/)
