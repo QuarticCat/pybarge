@@ -1,11 +1,17 @@
 """A deployment target with its resolved variables and SSH connection."""
 
+import json
 import os
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from importlib.resources import files
 from textwrap import dedent
 
+from . import _remote
 from .transport import CommandResult, Transport
+
+_CRON_SCRIPT = files(_remote).joinpath("cron.py").read_text(encoding="utf-8")
 
 type Vars = Mapping[str, object]
 
@@ -201,3 +207,76 @@ class Target:
             changed = target.rsync("dist/", "~/app/", extra_args=["--exclude=*.map"])
         """
         return self._transport.rsync(self.host, os.fspath(src), dest, extra_args=extra_args, timeout=self.timeout)
+
+    def cron(
+        self,
+        *,
+        name: str,
+        schedule: str = "",
+        command: str = "",
+        present: bool = True,
+    ) -> bool:
+        """Create, update or remove one named job in the SSH user's crontab.
+
+        Pybarge manages the exact `# pybarge-name=<name>` marker and the job
+        immediately below it. Other entries are left in place. Calls sharing
+        the same home directory serialize edits using `~/.pybarge-cron.lock`.
+        Other crontab writers must cooperate with that lock to avoid lost edits.
+        The remote account needs a writable home directory, Python 3.10+
+        as `python3` and a Cronie-compatible `crontab`.
+
+        Args:
+            name: Nonempty, printable, single-line job identifier. Choose a
+                unique name per account, for example `f"refresh-{target.name}"`.
+                Changing the name creates a separate entry.
+            schedule: Five space-separated cron fields or a supported alias
+                such as `@daily`. Required when `present=True`. The remote
+                crontab validates the schedule during installation.
+            command: Nonempty, printable, single-line command in crontab syntax.
+                Required when `present=True`. Use absolute paths or expand `$HOME`
+                in the job's shell. Escape literal percent signs as required by cron.
+            present: With the default `True`, ensure the named job has the given
+                schedule and command. Set to `False` to remove it. Removal
+                ignores both `schedule` and `command`.
+
+        Returns:
+            True if a different table was installed. Returns False when the
+            job already matches or removal was requested for a missing job.
+
+        Raises:
+            TypeError: The presence flag is not a boolean.
+            ValueError: The name, schedule or command fails local validation.
+            TimeoutError: The crontab edit, including the wait for the lock,
+                exceeded `target.timeout`. This limit does not apply to the
+                scheduled job itself.
+            RuntimeError: The matching marker is duplicated or malformed, a
+                remote operation fails, or the update result is unexpected.
+            OSError: The controller cannot start the SSH client.
+
+        Examples:
+            # Install or update the job.
+            job = f"refresh-{target.name}"
+            changed = target.cron(name=job, schedule="0 8 * * *", command='cd "$HOME/app" && ./refresh')
+
+            # Remove it in a later deployment.
+            removed = target.cron(name=job, present=False)
+        """
+        if not name.strip() or not name.isprintable():
+            raise ValueError("Expected a nonempty single-line cron name")
+        if not isinstance(present, bool):
+            raise TypeError("Expected a boolean for present")
+
+        # Reject comments, assignments and extra lines before touching the table.
+        job = ""
+        if present:
+            if not schedule.isprintable() or not re.fullmatch(r"@[a-zA-Z]+|[0-9*~]\S*(?: +\S+){4}", schedule):
+                raise ValueError("Expected five cron fields or an @schedule")
+            if not command.strip() or not command.isprintable():
+                raise ValueError("Expected a nonempty single-line cron command")
+            job = f"{schedule} {command}"
+
+        # Keep the command out of the SSH argument list and the Python source.
+        result = self.python(_CRON_SCRIPT, input=json.dumps({"name": name, "job": job}))
+        if result.stdout not in ("changed\n", "unchanged\n"):
+            raise RuntimeError("Unexpected response while updating crontab")
+        return result.stdout == "changed\n"
