@@ -6,13 +6,13 @@ from pybarge import Run, Target, task
 
 
 @task("Schedule daily snapshots")
-def schedule(t: Target) -> bool:
+async def schedule(t: Target) -> bool:
     """Save a morning snapshot for each display under a distinct job name."""
     if not re.fullmatch(r"[a-z][a-z0-9-]*", t.name):
         raise ValueError("Use a simple lowercase display name")
     path = f"pybarge-demo/releases/{t.name}"
-    t.command(["sh", "app/clock.sh", "status"], cwd=f"~/{path}")
-    return t.cron(
+    await t.command(["sh", "app/clock.sh", "status"], cwd=f"~/{path}")
+    return await t.cron(
         name=f"pybarge-clock-{t.name}",
         schedule="15 6 * * *",
         command=f'cd "$HOME/{path}" && cp time.txt snapshot.txt',
@@ -20,9 +20,9 @@ def schedule(t: Target) -> bool:
 
 
 @task("Check snapshots")
-def check_snapshot(t: Target) -> bool:
+async def check_snapshot(t: Target) -> bool:
     """Treat a missing first snapshot as an advisory condition."""
-    result = t.command(
+    result = await t.command(
         ["test", "-s", "snapshot.txt"],
         cwd=f"~/pybarge-demo/releases/{t.name}",
         check=False,
@@ -34,7 +34,7 @@ def check_snapshot(t: Target) -> bool:
     return False
 
 
-def playbook(run: Run) -> None:
+async def playbook(run: Run) -> None:
     """Schedule snapshots only for healthy displays."""
-    run.each(schedule)
-    run.each(check_snapshot)
+    await run.each(schedule)
+    await run.each(check_snapshot)

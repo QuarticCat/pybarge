@@ -1,24 +1,17 @@
-"""Run one parallel task at a time and report results from the control thread."""
+"""Run one playbook task at a time with independent retries per input."""
 
+import asyncio
 import os
 from collections import Counter
-from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import suppress
+from collections.abc import Awaitable, Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from heapq import heappop, heappush
-from inspect import isasyncgen, isawaitable
-from itertools import count
-from queue import Empty, SimpleQueue
-from threading import TIMEOUT_MAX
-from time import monotonic
+from inspect import isasyncgen, isawaitable, iscoroutinefunction
 from types import CoroutineType
 from typing import Concatenate
 
 from . import output
 from .inventory import Inventory, Overrides, Settings, resolve, validate_retries, validate_retry_delay, validate_timeout
 from .target import Target
-from .transport import Transport
 
 _TASK = "__pybarge_task__"
 _INHERIT = sentinel("_INHERIT")
@@ -36,7 +29,7 @@ class _Task:
     overrides: Overrides
 
 
-def task[F: Callable[..., object]](
+def task[F: Callable[..., Awaitable[object]]](
     title: str,
     *,
     timeout: float | None | _INHERIT = _INHERIT,
@@ -74,9 +67,9 @@ def task[F: Callable[..., object]](
 
     Example:
         @task("Check SSH access", timeout=10, retries=2, retry_delay=1)
-        def probe(target: Target) -> bool:
+        async def probe(target: Target) -> bool:
             '''Check connectivity without changing the target.'''
-            target.command(["true"])
+            await target.command(["true"])
             return False
     """
     if not isinstance(title, str) or not title.strip() or not title.isprintable():
@@ -100,7 +93,9 @@ def task[F: Callable[..., object]](
 
 
 def _settings(fn: Callable[..., object]) -> _Task:
-    """Use the callable's name and default settings for undecorated tasks."""
+    """Validate the async callable and resolve its task settings."""
+    if not iscoroutinefunction(fn) and not iscoroutinefunction(type(fn).__call__):
+        raise TypeError("Expected an async task function")
     return getattr(fn, _TASK, None) or _Task(getattr(fn, "__name__", type(fn).__name__), {})
 
 
@@ -109,8 +104,8 @@ class Run:
 
     The CLI supplies a run to your playbook. In a Python program, create
     one from an inventory and call `recap()` when the playbook finishes.
-    Task calls wait for all workers. Within a task, inputs run in parallel
-    with up to `os.process_cpu_count() or 1` workers.
+    Await each task before starting the next one. Within a task, up to
+    `os.process_cpu_count() or 1` attempts can run concurrently.
 
     Use `map` for shared work such as building a set of branches, then
     pass the results to `each` to deploy to individual targets.
@@ -143,11 +138,10 @@ class Run:
 
         Example:
             run = Run(inventory, groups=["production"], targets=["api-*"])
-            playbook(run)
+            await playbook(run)
             status = run.recap()
         """
-        self._transport = Transport()
-        self._targets, self._defaults = resolve(inventory, groups, targets, self._transport)
+        self._targets, self._defaults = resolve(inventory, groups, targets)
         self._status: dict[str, str] = {}
         self._map_failed = False
         self._warning_count = 0
@@ -162,77 +156,90 @@ class Run:
         """
         return self._targets
 
-    def _run_task[K: Hashable, R](
+    async def _run_task[K: Hashable, R](
         self,
         reporter: output.TaskOutput[K],
         inputs: Mapping[K, Target | Settings],
-        work: Callable[[K], R],
-        report: Callable[[K, Future[R]], None],
-    ) -> None:
-        """Schedule attempts and report each input once on the control thread."""
-        pending: dict[Future[R], tuple[K, int]] = {}
-        completed = SimpleQueue[Future[R]]()
-        delayed: list[tuple[float, int, Future[R]]] = []
-        sequence = count()
+        work: Callable[[K], Awaitable[R]],
+    ) -> dict[K, R]:
+        """Give each input an independent retry budget and report it once."""
+        slots = asyncio.Semaphore(os.process_cpu_count() or 1)
+        results: dict[K, R] = {}
 
-        def submit(key: K, attempt: int) -> None:
-            """Queue one attempt and wake the controller on completion."""
-            future = pool.submit(work, key)
-            pending[future] = key, attempt
-            future.add_done_callback(completed.put)
+        def report(key: K, status: str, detail: str = "") -> None:
+            """Only target outcomes and warnings contribute to the target recap."""
+            settings = inputs[key]
+            warnings = ()
+            if isinstance(settings, Target):
+                warnings = tuple(settings._warnings)
+                self._warning_count += len(warnings)
+                if status != "OK" or settings.name not in self._status:
+                    self._status[settings.name] = status
+            reporter.result(key, status, detail, warnings)
 
-        # Each input starts with its own retry budget.
-        with reporter.display(), ThreadPoolExecutor(max_workers=os.process_cpu_count() or 1) as pool:
+        def record_success(key: K, result: R) -> None:
+            """Validate results without retrying invalid return values."""
+            if isinstance(result, CoroutineType):
+                result.close()
+
+            # Only target tasks return a change flag. Map results can include None.
+            status = "OK"
+            if isinstance(inputs[key], Target):
+                if not isinstance(result, bool):
+                    report(key, "FAILED", "Expected a boolean change flag")
+                    raise PlaybookError(f"Invalid task return on {key}, expected bool")
+                status = "CHANGED" if result else "OK"
+            elif isawaitable(result) or isasyncgen(result):
+                report(key, "FAILED", "Expected a resolved task result")
+                return
+
+            # Only successful inputs appear in the returned mapping.
+            results[key] = result
+            report(key, status)
+
+        async def execute(key: K, settings: Target | Settings) -> None:
+            """Release the slot before sleeping so other inputs can make progress."""
+            started = False
+            for attempt in range(settings.retries + 1):
+                try:
+                    if attempt:
+                        reporter.retry(key, attempt, settings.retries)
+                        await asyncio.sleep(settings.retry_delay)
+                    async with slots:
+                        started = True
+                        result = await work(key)
+
+                # Collect warnings even when cancellation interrupts a retry delay.
+                except asyncio.CancelledError:
+                    if started:
+                        report(key, "FAILED", "Cancelled")
+                    raise
+
+                # Ordinary failures do not cancel sibling tasks.
+                except Exception as exc:  # noqa: BLE001
+                    if attempt == settings.retries:
+                        report(key, "FAILED", output.error_summary(exc))
+                else:
+                    record_success(key, result)
+                    return
+
+        # Abort siblings on a script error and expose the original playbook error.
+        with reporter.display():
             try:
-                for key in inputs:
-                    submit(key, 0)
+                async with asyncio.TaskGroup() as group:
+                    for key, settings in inputs.items():
+                        group.create_task(execute(key, settings))
+            except* PlaybookError as exc:
+                raise exc.exceptions[0] from None
+        return {key: results[key] for key in inputs if key in results}
 
-                # Requeue due retries without occupying workers during the delay.
-                while pending:
-                    timeout = None
-                    if delayed:
-                        remaining = delayed[0][0] - monotonic()
-                        if remaining <= 0:
-                            _, _, previous = heappop(delayed)
-                            key, attempt = pending.pop(previous)
-                            submit(key, attempt + 1)
-                            continue
-                        timeout = min(remaining, TIMEOUT_MAX)
-
-                    # A timeout wakes the controller to check the next deadline.
-                    try:
-                        future = completed.get(timeout=timeout)
-                    except Empty:
-                        continue
-
-                    # Different delays can reorder retries. Break deadline ties in insertion order.
-                    key, attempt = pending[future]
-                    settings = inputs[key]
-                    if attempt < settings.retries and isinstance(future.exception(), Exception):
-                        deadline = monotonic() + settings.retry_delay
-                        heappush(delayed, (deadline, next(sequence), future))
-                        reporter.retry(key, attempt + 1, settings.retries)
-                        continue
-                    del pending[future]
-                    report(key, future)
-
-            # Stop queued work and subprocesses before waiting for active workers.
-            except BaseException:
-                pool.shutdown(wait=False, cancel_futures=True)
-                self._transport.cancel()
-                for future, (key, _) in pending.items():
-                    if not future.cancelled():
-                        with suppress(PlaybookError):
-                            report(key, future)
-                raise
-
-    def map[K: Hashable, R](self, fn: Callable[[K], R], items: Iterable[K], /) -> dict[K, R]:
+    async def map[K: Hashable, R](self, fn: Callable[[K], Awaitable[R]], items: Iterable[K], /) -> dict[K, R]:
         """Run a function concurrently on distinct inputs on the controller.
 
         Args:
-            fn: Synchronous function passed by position and called as
+            fn: Async function passed by position and called as
                 `fn(item)` for each distinct key. Retries apply independently
-                to each key. Return a synchronous result, including `False`
+                to each key. Return a resolved result, including `False`
                 or `None`. Awaitables and async generators fail the task.
                 Raise an exception to signal failure.
             items: Iterable of hashable keys passed by position. The runner
@@ -247,52 +254,33 @@ class Run:
             affect the change flags of individual targets.
 
         Raises:
-            TypeError: An input cannot be used as a dictionary key.
+            TypeError: The function is synchronous or an input is unhashable.
             pybarge.runner.PlaybookError: One or more calls failed. The runner
                 waits for the other calls and records a failed run. No partial
                 dictionary is returned.
 
         Example:
-            artifacts = run.map(build, ["main", "stable", "main"])
+            artifacts = await run.map(build, ["main", "stable", "main"])
             # Both builds have finished and the two results are ready to use.
-            run.each(upload, artifacts)
+            await run.each(upload, artifacts)
         """
         settings = _settings(fn)
         keys = dict.fromkeys(items, replace(self._defaults, **settings.overrides))
         if not keys:
             return {}
 
-        # Collect results by key so completion order never changes the return order.
-        results: dict[K, R] = {}
+        # Wait for every distinct input before failing a partial build.
         unit = "item" if len(keys) == 1 else "items"
         reporter = output.TaskOutput(settings.title, f"{len(keys)} {unit}", keys)
-
-        def report(key: K, future: Future[R]) -> None:
-            """Save successful results and display only the input labels."""
-            try:
-                result = future.result()
-            except Exception as exc:  # noqa: BLE001 - Report all item failures before aborting the task.
-                reporter.result(key, "FAILED", output.error_summary(exc))
-                return
-
-            # Check the result even when a decorator hides an async function.
-            if isawaitable(result) or isasyncgen(result):
-                if isinstance(result, CoroutineType):
-                    result.close()
-                reporter.result(key, "FAILED", "Expected a synchronous task function")
-                return
-            results[key] = result
-            reporter.result(key, "OK")
-
-        self._run_task(reporter, keys, fn, report)
+        results = await self._run_task(reporter, keys, fn)
         if failed := len(keys) - len(results):
             self._map_failed = True
             raise PlaybookError(f"{settings.title} failed for {failed} of {len(keys)} inputs")
-        return {key: results[key] for key in keys}
+        return results
 
-    def each[**P](
+    async def each[**P](
         self,
-        fn: Callable[Concatenate[Target, P], bool],
+        fn: Callable[Concatenate[Target, P], Awaitable[bool]],
         /,
         *args: P.args,
         **kwargs: P.kwargs,
@@ -300,12 +288,12 @@ class Run:
         """Run one task concurrently on every target that has not failed.
 
         Args:
-            fn: Synchronous function passed by position and called as
+            fn: Async function passed by position and called as
                 `fn(target, *args, **kwargs)`. Return `True` for a change or
                 `False` for success without a change. Raise an exception to
                 report a failure for this target.
             *args: Additional positional arguments passed after each target.
-                All workers receive the same objects. Avoid shared mutations.
+                All calls receive the same objects. Avoid shared mutations.
             **kwargs: Keyword arguments forwarded to every invocation of `fn`.
 
         Returns:
@@ -320,17 +308,18 @@ class Run:
             to shared resources.
 
         Raises:
+            TypeError: The task function is synchronous.
             pybarge.runner.PlaybookError: All selected targets failed in this
                 or earlier tasks, or a task returned a value other than a boolean.
                 A bad return value aborts the task even if other targets succeeded.
 
         Example:
-            def check(target: Target, filename: str) -> bool:
+            async def check(target: Target, filename: str) -> bool:
                 '''Check for a required file.'''
-                target.command(["test", "-f", filename], cwd="~/app")
+                await target.command(["test", "-f", filename], cwd="~/app")
                 return False
 
-            results = run.each(check, "app.conf")
+            results = await run.each(check, "app.conf")
         """
         if not self.targets:
             return {}
@@ -344,41 +333,11 @@ class Run:
         # Keep the original selection as the denominator across tasks.
         if not active:
             raise PlaybookError("No remaining targets")
-        results: dict[str, bool] = {}
-        title = settings.title
-        reporter = output.TaskOutput(title, f"{len(active)}/{len(self.targets)}", active, format_key=str)
-
-        def report(name: str, future: Future[bool]) -> None:
-            """Record the outcome and exclude failed targets from later tasks."""
-            warnings = tuple(active[name]._warnings)
-            self._warning_count += len(warnings)
-
-            try:
-                changed = future.result()
-            except Exception as exc:  # noqa: BLE001 - Isolate task failures to this target.
-                self._status[name] = "FAILED"
-                reporter.result(name, "FAILED", output.error_summary(exc), warnings)
-                return
-
-            # A bad return value is a script error, even for untyped callers.
-            if not isinstance(changed, bool):
-                if isinstance(changed, CoroutineType):
-                    changed.close()
-                self._status[name] = "FAILED"
-                reporter.result(name, "FAILED", f"{title} must return bool", warnings)
-                raise PlaybookError(f"Invalid return from {title} on {name}")
-
-            # A later check must preserve an earlier change in the summary.
-            results[name] = changed
-            status = "CHANGED" if changed else "OK"
-            if changed or name not in self._status:
-                self._status[name] = status
-            reporter.result(name, status, warnings=warnings)
-
-        self._run_task(reporter, active, lambda name: fn(active[name], *args, **kwargs), report)
+        reporter = output.TaskOutput(settings.title, f"{len(active)}/{len(self.targets)}", active, format_key=str)
+        results = await self._run_task(reporter, active, lambda name: fn(active[name], *args, **kwargs))
         if not results:
             raise PlaybookError("All targets failed")
-        return {name: results[name] for name in active if name in results}
+        return results
 
     def recap(self) -> int:
         """Print the current target totals to stderr and return the run status.

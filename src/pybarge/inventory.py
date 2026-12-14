@@ -63,7 +63,6 @@ from types import MappingProxyType
 from typing import TypedDict
 
 from .target import Target, Vars
-from .transport import Transport
 
 # Reserved inventory keys stay separate from application variables.
 _VARS = "$vars"
@@ -169,7 +168,7 @@ def _validate_name(name: str, kind: str) -> None:
         raise ValueError(f"Invalid {kind} name: {name!r}")
 
 
-def _expand(group: str, value: object, defaults: Vars, parent: Settings, transport: Transport) -> Iterator[Target]:
+def _expand(group: str, value: object, defaults: Vars, parent: Settings) -> Iterator[Target]:
     """Merge global, group and target variables for each target in a group."""
     _validate_name(group, "group")
     path = f"inventory.{group}"
@@ -192,7 +191,6 @@ def _expand(group: str, value: object, defaults: Vars, parent: Settings, transpo
             host,
             group,
             MappingProxyType(target_vars),
-            transport,
             timeout=settings.timeout,
             retries=settings.retries,
             retry_delay=settings.retry_delay,
@@ -216,16 +214,14 @@ def _match(patterns: Sequence[str], names: Mapping[str, object]) -> Container[st
     return selected
 
 
-def resolve(
-    inventory: object, groups: Sequence[str], targets: Sequence[str], transport: Transport
-) -> tuple[tuple[Target, ...], Settings]:
+def resolve(inventory: object, groups: Sequence[str], targets: Sequence[str]) -> tuple[tuple[Target, ...], Settings]:
     """Validate all targets and return the selection and inventory defaults."""
     defaults, settings, specs = _layer(inventory, "inventory", Settings())
     by_name: dict[str, Target] = {}
 
     # A target has a single owner even when its SSH alias is shared.
     for group, value in specs.items():
-        for target in _expand(group, value, defaults, settings, transport):
+        for target in _expand(group, value, defaults, settings):
             if target.name in by_name:
                 owner = by_name[target.name].group
                 raise ValueError(f"Duplicate target {target.name!r} in groups {owner!r} and {group!r}")

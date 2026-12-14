@@ -17,20 +17,20 @@ def site_dir(t: Target) -> str:
 
 
 @task("Sync sites")
-def sync(t: Target) -> bool:
+async def sync(t: Target) -> bool:
     """Upload the site's build output and report whether it changed."""
-    return t.rsync(f"dist/{field(t, 'site')}/", site_dir(t) + "/")
+    return await t.rsync(f"dist/{field(t, 'site')}/", site_dir(t) + "/")
 
 
 @task("Check home pages")
-def verify(t: Target) -> bool:
+async def verify(t: Target) -> bool:
     """Check that the deployed home page exists and is nonempty."""
     # A read-only check reports no change, even after a successful upload.
-    t.command(["test", "-s", "index.html"], cwd=site_dir(t))
+    await t.command(["test", "-s", "index.html"], cwd=site_dir(t))
     return False
 
 
-def playbook(run: Run) -> None:
+async def playbook(run: Run) -> None:
     """Publish each site and verify successful uploads."""
-    run.each(sync)
-    run.each(verify)
+    await run.each(sync)
+    await run.each(verify)

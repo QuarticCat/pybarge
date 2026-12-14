@@ -1,7 +1,7 @@
 # pybarge
 
 pybarge is a Python library and CLI for agentless deployments over OpenSSH.
-Write tasks in Python and choose targets from the command line.
+Write async tasks in Python and choose targets from the command line.
 
 ## Requirements
 
@@ -43,22 +43,22 @@ inventory = {
 }
 ```
 
-**`probe.py`** defines a read-only check. The CLI calls `playbook(run)` once.
+**`probe.py`** defines a read-only check. The CLI awaits `playbook(run)` once.
 
 ```python
 from pybarge import Run, Target, task
 
 
 @task("Check SSH access", timeout=10)
-def probe(t: Target) -> bool:
+async def probe(t: Target) -> bool:
     """Check connectivity without changing the target."""
-    t.command(["true"])
+    await t.command(["true"])
     return False
 
 
-def playbook(run: Run) -> None:
+async def playbook(run: Run) -> None:
     """Check all selected targets."""
-    run.each(probe)
+    await run.each(probe)
 ```
 
 Pass the inventory first, then the playbook. Both files run locally, so
@@ -87,7 +87,7 @@ select matching targets within the selected groups. Quote shell globs.
 
 Unmatched selectors contribute no targets. If the inventory is empty or
 no targets match, the playbook still runs with an empty `run.targets`.
-`run.each()` returns `{}` without calling the task. Local work, including
+`await run.each(fn)` returns `{}` without calling the task. Local work, including
 `run.map()` with its own inputs, still runs.
 
 Each target has a unique name and belongs to one group. Read your application
@@ -154,7 +154,11 @@ limit local work.
 
 ## Write tasks
 
-`run.each(fn)` runs `fn(t)` in parallel across targets and waits for them
+Define the playbook and its tasks with `async def`. Await each `run.each()`
+or `run.map()` call before starting the next step on the same run. Within a
+step, up to `os.process_cpu_count() or 1` inputs run concurrently.
+
+`await run.each(fn)` runs `fn(t)` on the selected targets and waits for them
 to finish. Return `True` for a change and `False` for no change. Raise an
 exception to fail a target. Later tasks continue on the remaining targets.
 
@@ -165,11 +169,11 @@ it for this task. The limit does not cover local Python code or the task as a wh
 
 | Inside a task | What it does |
 | --- | --- |
-| `t.command(["uname", "-s"])` | Run a program with literal arguments. Read output with `.stdout`. |
-| `t.shell('echo "$HOME"')` | Run a script with shell expansion, pipes or redirects. |
-| `t.python("print(input().upper())", input="hello")` | Run an isolated Python script with data on stdin. |
-| `t.rsync("dist/", "~/site/")` | Upload the contents of `dist/` and return whether anything changed. |
-| `t.cron(...)` | Manage a named cron job and return whether it changed. |
+| `await t.command(["uname", "-s"])` | Run a program with literal arguments. Read output with `.stdout`. |
+| `await t.shell('echo "$HOME"')` | Run a script with shell expansion, pipes or redirects. |
+| `await t.python("print(input().upper())", input="hello")` | Run an isolated Python script with data on stdin. |
+| `await t.rsync("dist/", "~/site/")` | Upload the contents of `dist/` and return whether anything changed. |
+| `await t.cron(...)` | Manage a named cron job and return whether it changed. |
 | `t.warn(message)` | Report a warning without failing the target. |
 
 Commands raise on nonzero exits by default.
@@ -182,8 +186,8 @@ Python scripts run with `python3 -I -c` and appear in process arguments.
 Pass data through `input=` to keep it out of the source. Escape literal
 percent signs in cron commands as `\%`.
 
-For local work such as building each branch, `run.map(fn, items)` runs
-in parallel over distinct inputs and returns a dictionary of results.
+For local work such as building each branch, `await run.map(fn, items)`
+awaits `fn(item)` for each distinct input and returns a dictionary of results.
 
 ### Run commands on the controller
 
@@ -211,13 +215,13 @@ write the artifact to disk or use `asyncio.create_subprocess_exec()` directly.
 Retries are off by default. Set `retries` to the number of extra attempts
 after an exception. Each target in `run.each()` or distinct input in
 `run.map()` retries independently. The delay defaults to 5 seconds and
-accepts fractional seconds or zero.
+accepts fractional seconds or zero. Waiting to retry frees a concurrency slot.
 
 ```python
 @task("Wait for readiness", timeout=5, retries=3, retry_delay=2)
-def verify(t: Target) -> bool:
+async def verify(t: Target) -> bool:
     """Check the service up to four times, two seconds apart."""
-    t.command(["curl", "-fsS", "http://localhost:8080/health"])
+    await t.command(["curl", "-fsS", "http://localhost:8080/health"])
     return False
 ```
 
@@ -235,15 +239,20 @@ import the inventory and playbook from [Check SSH access](#check-ssh-access).
 Call `recap()` to print the summary and get an exit code.
 
 ```python
+import asyncio
+
 from pybarge import Run
 
 from inventory import inventory
 from probe import playbook
 
 run = Run(inventory, groups=["servers"], targets=["web*"])
-playbook(run)
+asyncio.run(playbook(run))
 raise SystemExit(run.recap())
 ```
+
+Inside an existing event loop, use `await playbook(run)`. Creating a `Run`
+and calling `run.recap()` are synchronous.
 
 ## Examples
 

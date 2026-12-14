@@ -14,12 +14,12 @@ def directory(t: Target) -> str:
 
 
 @task("Install clock scripts")
-def upload(t: Target, artifact: Path) -> bool:
+async def upload(t: Target, artifact: Path) -> bool:
     """Install the selected script under a stable remote name."""
     # Concurrent rsync --mkpath calls can race on a shared parent directory.
     dest = directory(t)
-    t.command(["mkdir", "-p", dest.removeprefix("~/")], cwd="~")
-    return t.rsync(
+    await t.command(["mkdir", "-p", dest.removeprefix("~/")], cwd="~")
+    return await t.rsync(
         artifact,
         f"{dest}/clock.sh",
         extra_args=["--compress", "--timeout=30"],
@@ -27,15 +27,15 @@ def upload(t: Target, artifact: Path) -> bool:
 
 
 @task("Configure time zones")
-def configure(t: Target) -> bool:
+async def configure(t: Target) -> bool:
     """Replace the zone file only when its contents change."""
     zone = t.vars["zone"]
     if not isinstance(zone, str) or not re.fullmatch(r"[a-zA-Z_]+(/[a-zA-Z_]+)*", zone):
         raise ValueError("Expected a time zone such as Europe/Paris")
-    t.command(["test", "-f", f"/usr/share/zoneinfo/{zone}"])
+    await t.command(["test", "-f", f"/usr/share/zoneinfo/{zone}"])
 
     # Keep configuration data out of the shell source.
-    result = t.shell(
+    result = await t.shell(
         """
         set -eu
         cat > zone.tmp
@@ -53,14 +53,14 @@ def configure(t: Target) -> bool:
 
 
 @task("Start or refresh clocks")
-def activate(t: Target) -> bool:
+async def activate(t: Target) -> bool:
     """Reconcile the running clock with its script, zone and interval."""
     interval = t.vars["interval"]
     if type(interval) is not int or not 1 <= interval <= 5:
         raise ValueError("Expected an interval of 1 to 5 seconds")
 
     # The worker holds a lock for its lifetime. A free lock means it exited.
-    result = t.shell(
+    result = await t.shell(
         f"""
         set -eu
         revision="$(sha256sum clock.sh zone) {interval}"
@@ -96,9 +96,9 @@ def activate(t: Target) -> bool:
 
 
 @task("Verify clocks")
-def verify(t: Target) -> bool:
+async def verify(t: Target) -> bool:
     """Require a recent tick from a worker that still holds its lock."""
-    result = t.shell(
+    result = await t.shell(
         """
         set -eu
         test -s time.txt
@@ -113,9 +113,9 @@ def verify(t: Target) -> bool:
     return False
 
 
-def playbook(run: Run) -> None:
+async def playbook(run: Run) -> None:
     """Share one script while configuring and checking each clock separately."""
-    run.each(upload, Path(__file__).parents[1] / "clock.sh")
-    run.each(configure)
-    run.each(activate)
-    run.each(verify)
+    await run.each(upload, Path(__file__).parents[1] / "clock.sh")
+    await run.each(configure)
+    await run.each(activate)
+    await run.each(verify)

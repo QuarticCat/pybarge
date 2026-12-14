@@ -1,7 +1,9 @@
 """Command line entry point for pybarge."""
 
+import asyncio
 import sys
 from dataclasses import dataclass, field
+from inspect import iscoroutinefunction
 from pathlib import Path
 from runpy import run_path
 from types import CoroutineType
@@ -22,7 +24,7 @@ class Args:
     """Python file defining groups and targets in the inventory mapping."""
 
     playbook: Path
-    """Python file defining a synchronous playbook(run) that returns None."""
+    """Python file defining an async playbook(run) that returns None."""
 
     # Each filter accepts one name or glob per occurrence.
     groups: Annotated[list[str], cappa.Arg(short="-g", long="--group", value_name="GROUP")] = field(
@@ -60,8 +62,10 @@ def _execute(args: Args) -> int:
         source = args.playbook
         playbook = _load(source, "playbook")
 
-        # Check the actual result, including calls through decorators.
-        result = playbook(run)
+        # Validate the async entry point and its return value.
+        if not iscoroutinefunction(playbook):
+            raise TypeError("Expected async def playbook(run)")
+        result = asyncio.run(playbook(run))
         if isinstance(result, CoroutineType):
             result.close()
         if result is not None:
@@ -90,7 +94,7 @@ def main() -> int:
     Pass the inventory file first and the playbook file second. Both are
     executed as Python code on the controller. The inventory must export
     `inventory`. The playbook is loaded only after selection succeeds and
-    must define a synchronous `playbook(run)` that returns `None`.
+    must define an async `playbook(run)` that returns `None`.
 
     Repeat `-g` to combine groups or `-t` to combine target names. Using both
     selects the intersection in inventory order. Exact names take priority

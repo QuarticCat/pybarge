@@ -6,13 +6,13 @@ from pybarge import Run, Target, task
 
 
 @task("Stop clocks")
-def stop(t: Target) -> bool:
+async def stop(t: Target) -> bool:
     """Request a graceful stop and keep the last output for inspection."""
     if not re.fullmatch(r"[a-z][a-z0-9-]*", t.name):
         raise ValueError("Use a simple lowercase clock name")
 
     # Wait for the worker to finish its current tick.
-    result = t.shell(
+    result = await t.shell(
         f"""
         set -eu
         if [ -d ~/pybarge-demo/clocks/{t.name} ]; then
@@ -29,6 +29,6 @@ def stop(t: Target) -> bool:
     return result.stdout == "changed\n"
 
 
-def playbook(run: Run) -> None:
+async def playbook(run: Run) -> None:
     """Stop the selected clocks independently."""
-    run.each(stop)
+    await run.each(stop)

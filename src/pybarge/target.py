@@ -8,8 +8,8 @@ from dataclasses import dataclass, field
 from importlib.resources import files
 from textwrap import dedent
 
-from . import _remote
-from .transport import CommandResult, Transport
+from . import _remote, transport
+from .transport import CommandResult
 
 _CRON_SCRIPT = files(_remote).joinpath("cron.py").read_text(encoding="utf-8")
 
@@ -41,16 +41,12 @@ class Target:
             Defaults to zero. Task overrides apply to the target passed to
             `Run.each` and leave the inventory values in `Run.targets` intact.
         retry_delay: Seconds between attempts. Defaults to five.
-
-    Playbooks receive ready-to-use targets. The private `_transport` argument
-    connects each target to the controller's shared SSH and rsync operations.
     """
 
     name: str
     host: str
     group: str
     vars: Vars = field(repr=False)
-    _transport: Transport = field(repr=False)
     timeout: float | None = None
     retries: int = 0
     retry_delay: float = 5
@@ -77,7 +73,7 @@ class Target:
         """
         self._warnings.append(message)
 
-    def command(
+    async def command(
         self,
         argv: Sequence[str],
         *,
@@ -111,18 +107,18 @@ class Target:
             TimeoutError: The operation exceeded `target.timeout`, even with
                 `check=False`. The remote outcome is unknown.
             OSError: The controller cannot start the SSH client.
-            RuntimeError: A checked command failed. Cancellation, local signal
-                termination and SSH exit 255 raise even with `check=False`
+            RuntimeError: A checked command failed. Local signal termination
+                and SSH exit 255 raise even with `check=False`
                 because the remote outcome may be unknown.
             UnicodeDecodeError: Standard output contains invalid UTF-8.
 
         Example:
-            result = target.command(["cat", "app settings.txt"], cwd="~/app")
+            result = await target.command(["cat", "app settings.txt"], cwd="~/app")
             settings = result.stdout
         """
-        return self._transport.command(self.host, argv, cwd=cwd, check=check, input=input, timeout=self.timeout)
+        return await transport.command(self.host, argv, cwd=cwd, check=check, input=input, timeout=self.timeout)
 
-    def shell(
+    async def shell(
         self,
         script: str,
         *,
@@ -155,16 +151,16 @@ class Target:
                 with `check=False`. The remote outcome is unknown.
             OSError: The controller cannot start the SSH client.
             RuntimeError: The script failed with checking enabled, or SSH
-                exited with 255, was cancelled or was terminated by a signal.
+                exited with 255 or was terminated by a signal.
             UnicodeDecodeError: Standard output contains invalid UTF-8.
 
         Example:
-            result = target.shell('printf "%s" "$HOME"')
+            result = await target.shell('printf "%s" "$HOME"')
             home = result.stdout
         """
-        return self.command(["sh", "-c", dedent(script)], cwd=cwd, check=check, input=input)
+        return await self.command(["sh", "-c", dedent(script)], cwd=cwd, check=check, input=input)
 
-    def python(
+    async def python(
         self,
         script: str,
         *,
@@ -191,11 +187,11 @@ class Target:
             `command`. The target timeout applies to the entire script.
 
         Example:
-            result = target.python("print(input().upper())", input="hello")
+            result = await target.python("print(input().upper())", input="hello")
         """
-        return self.command(["python3", "-I", "-c", dedent(script)], cwd=cwd, check=check, input=input)
+        return await self.command(["python3", "-I", "-c", dedent(script)], cwd=cwd, check=check, input=input)
 
-    def rsync(self, src: str | os.PathLike[str], dest: str, *, extra_args: Sequence[str] = ()) -> bool:
+    async def rsync(self, src: str | os.PathLike[str], dest: str, *, extra_args: Sequence[str] = ()) -> bool:
         """Upload a local file or directory over SSH and report whether it changed.
 
         Transfers use archive mode and content checksums. Missing destination
@@ -228,15 +224,15 @@ class Target:
             TimeoutError: The transfer exceeded `target.timeout`. This limits
                 total duration independently of rsync's `--timeout` I/O limit.
             OSError: The controller cannot start rsync.
-            RuntimeError: The transfer failed or was cancelled. Files already
+            RuntimeError: The transfer failed. Files already
                 written to the destination may remain there.
 
         Example:
-            changed = target.rsync("dist/", "~/app/", extra_args=["--exclude=*.map"])
+            changed = await target.rsync("dist/", "~/app/", extra_args=["--exclude=*.map"])
         """
-        return self._transport.rsync(self.host, os.fspath(src), dest, extra_args=extra_args, timeout=self.timeout)
+        return await transport.rsync(self.host, os.fspath(src), dest, extra_args=extra_args, timeout=self.timeout)
 
-    def cron(
+    async def cron(
         self,
         *,
         name: str,
@@ -284,10 +280,10 @@ class Target:
         Examples:
             # Install or update the job.
             job = f"refresh-{target.name}"
-            changed = target.cron(name=job, schedule="0 8 * * *", command='cd "$HOME/app" && ./refresh')
+            changed = await target.cron(name=job, schedule="0 8 * * *", command='cd "$HOME/app" && ./refresh')
 
             # Remove it in a later deployment.
-            removed = target.cron(name=job, present=False)
+            removed = await target.cron(name=job, present=False)
         """
         if not name.strip() or not name.isprintable():
             raise ValueError("Expected a nonempty single-line cron name")
@@ -304,7 +300,7 @@ class Target:
             job = f"{schedule} {command}"
 
         # Keep the command out of the SSH argument list and the Python source.
-        result = self.python(_CRON_SCRIPT, input=json.dumps({"name": name, "job": job}))
+        result = await self.python(_CRON_SCRIPT, input=json.dumps({"name": name, "job": job}))
         if result.stdout not in ("changed\n", "unchanged\n"):
             raise RuntimeError("Unexpected response while updating crontab")
         return result.stdout == "changed\n"

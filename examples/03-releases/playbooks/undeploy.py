@@ -6,13 +6,13 @@ from pybarge import Run, Target, task
 
 
 @task("Retire displays")
-def retire(t: Target) -> bool:
+async def retire(t: Target) -> bool:
     """Remove the expected public link and request a graceful shutdown."""
     if not re.fullmatch(r"[a-z][a-z0-9-]*", t.name):
         raise ValueError("Use a simple lowercase display name")
 
     # An absent release needs no cleanup. Preserve unrelated links.
-    result = t.shell(
+    result = await t.shell(
         f"""
         set -eu
         root="$HOME/pybarge-demo/releases/{t.name}"
@@ -33,6 +33,6 @@ def retire(t: Target) -> bool:
     return "changed" in result.stdout.splitlines()
 
 
-def playbook(run: Run) -> None:
+async def playbook(run: Run) -> None:
     """Retire only the selected displays."""
-    run.each(retire)
+    await run.each(retire)

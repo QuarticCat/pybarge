@@ -3,12 +3,12 @@
 from pybarge import Run, Target
 
 
-def probe(t: Target) -> bool:
+async def probe(t: Target) -> bool:
     """Confirm that the remote login shell can execute a command."""
-    t.command(["true"])
+    await t.command(["true"])
     return False
 
 
-def playbook(run: Run) -> None:
+async def playbook(run: Run) -> None:
     """Probe all selected targets in one task."""
-    run.each(probe)
+    await run.each(probe)

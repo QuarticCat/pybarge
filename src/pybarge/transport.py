@@ -5,11 +5,9 @@ import os
 import re
 import shlex
 import signal
-import subprocess
-from collections.abc import Generator, Sequence
-from contextlib import contextmanager, suppress
+from collections.abc import Sequence
+from contextlib import suppress
 from dataclasses import dataclass
-from threading import Lock
 
 _SSH = ("ssh", "-T", "-o", "BatchMode=yes")
 
@@ -59,7 +57,7 @@ def _from_home(path: str) -> bool:
     raise ValueError("Remote paths must be absolute or start with ~ or ~/")
 
 
-def _signal(child: asyncio.subprocess.Process | subprocess.Popen[bytes], sig: signal.Signals) -> None:
+def _signal(child: asyncio.subprocess.Process, sig: signal.Signals) -> None:
     """Signal the local process group if it is still running."""
     with suppress(ProcessLookupError):
         os.killpg(child.pid, sig)
@@ -154,126 +152,51 @@ async def _execute(
     return CommandResult(code, stdout.decode(), stderr.decode(errors="replace"))
 
 
-class Transport:
-    """Track local subprocesses for one deployment."""
+async def command(
+    host: str,
+    argv: Sequence[str],
+    *,
+    cwd: str | None = None,
+    check: bool = True,
+    input: str | None = None,
+    timeout: float | None = None,
+) -> CommandResult:
+    """Quote argv for the remote login shell and capture both streams."""
+    _validate_argv(argv)
 
-    def __init__(self) -> None:
-        """Track active subprocesses and cancellation for this deployment."""
-        self._lock = Lock()
-        self._cancelled = False
-        self._children: set[subprocess.Popen[bytes]] = set()
+    # Only the working directory supports home expansion.
+    command = shlex.join(argv)
+    if cwd is not None:
+        directory = '"${HOME:?}"' + shlex.quote(cwd[1:]) if _from_home(cwd) else shlex.quote(cwd)
+        command = f"cd {directory} && {command}"
+    return await _execute([*_SSH, host, command], remote=True, check=check, input=input, timeout=timeout)
 
-    def cancel(self) -> None:
-        """Stop local process groups, including the SSH child of rsync."""
-        with self._lock:
-            self._cancelled = True
-            children = tuple(self._children)
 
-        # Send signals to all active groups before waiting for any child.
-        for child in children:
-            _signal(child, signal.SIGTERM)
-        for child in children:
-            try:
-                child.wait(timeout=1)
-            except subprocess.TimeoutExpired:
-                _signal(child, signal.SIGKILL)
-                child.wait()
+async def rsync(
+    host: str, src: str, dest: str, *, extra_args: Sequence[str] = (), timeout: float | None = None
+) -> bool:
+    """Push a local path and report file or metadata changes on success."""
+    if not src or ":" in src.partition("/")[0]:
+        raise ValueError("Expected a local rsync source path")
+    if isinstance(extra_args, str):
+        raise TypeError("Pass rsync options as a sequence of strings")
+    extra_args = tuple(extra_args)
+    for option in extra_args:
+        if not _EXTRA.fullmatch(option):
+            raise ValueError(f"Unsupported rsync option: {option!r}")
 
-    @contextmanager
-    def _process(self, args: list[str], *, stdin: int) -> Generator[subprocess.Popen[bytes]]:
-        """Track a child during communication and reap it on exit."""
-        # Hold the lock until the new child is visible to cancel().
-        with self._lock:
-            if self._cancelled:
-                raise RuntimeError("Deployment cancelled")
+    # Joining retains the trailing slash and avoids collapsing symlink/..
+    # components. Secluded arguments protect the remote path from its shell.
+    source = os.path.join(os.getcwd(), src)
+    options = ["--archive", "--checksum", "--mkpath", "-s", "--out-format=DEPLOY:%i"]
 
-            # A separate group lets us signal rsync and its SSH child together.
-            child = subprocess.Popen(
-                args,
-                stdin=stdin,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                process_group=0,
-            )
-            self._children.add(child)
+    # Resolve ~ in the same SSH session, even if the login shell changed directories.
+    if _from_home(dest):
+        options.append('--rsync-path=cd "${HOME:?}" && exec rsync')
+        dest = "." + dest[1:]
 
-        # Stop the entire group before Popen waits if communication is interrupted.
-        with child:
-            try:
-                yield child
-            except BaseException:
-                _signal(child, signal.SIGKILL)
-                raise
-            finally:
-                with self._lock:
-                    self._children.remove(child)
-                    cancelled = self._cancelled
-
-        if cancelled:
-            raise RuntimeError("Deployment cancelled")
-
-    def _execute(
-        self, args: list[str], *, timeout: float | None, check: bool = True, input: str | None = None
-    ) -> CommandResult:
-        """Run a cancellable command and keep transport failures fatal."""
-        data = input.encode() if input is not None else None
-
-        stdin = subprocess.DEVNULL if data is None else subprocess.PIPE
-        with self._process(args, stdin=stdin) as child:
-            try:
-                stdout, stderr = child.communicate(data, timeout=timeout)
-            except subprocess.TimeoutExpired:
-                raise TimeoutError(f"{args[0]} timed out after {timeout}s (outcome unknown)") from None
-
-        code = child.returncode
-        _check_exit(args[0], code, stderr, remote=True, check=check)
-        return CommandResult(code, stdout.decode(), stderr.decode(errors="replace"))
-
-    def command(
-        self,
-        host: str,
-        argv: Sequence[str],
-        *,
-        cwd: str | None = None,
-        check: bool = True,
-        input: str | None = None,
-        timeout: float | None = None,
-    ) -> CommandResult:
-        """Quote argv for the remote login shell and capture both streams."""
-        _validate_argv(argv)
-
-        # Only the working directory supports home expansion.
-        command = shlex.join(argv)
-        if cwd is not None:
-            directory = '"${HOME:?}"' + shlex.quote(cwd[1:]) if _from_home(cwd) else shlex.quote(cwd)
-            command = f"cd {directory} && {command}"
-        return self._execute([*_SSH, host, command], check=check, input=input, timeout=timeout)
-
-    def rsync(
-        self, host: str, src: str, dest: str, *, extra_args: Sequence[str] = (), timeout: float | None = None
-    ) -> bool:
-        """Push a local path and report file or metadata changes on success."""
-        if not src or ":" in src.partition("/")[0]:
-            raise ValueError("Expected a local rsync source path")
-        if isinstance(extra_args, str):
-            raise TypeError("Pass rsync options as a sequence of strings")
-        extra_args = tuple(extra_args)
-        for option in extra_args:
-            if not _EXTRA.fullmatch(option):
-                raise ValueError(f"Unsupported rsync option: {option!r}")
-
-        # Joining retains the trailing slash and avoids collapsing symlink/..
-        # components. Secluded arguments protect the remote path from its shell.
-        source = os.path.join(os.getcwd(), src)
-        options = ["--archive", "--checksum", "--mkpath", "-s", "--out-format=DEPLOY:%i"]
-
-        # Resolve ~ in the same SSH session, even if the login shell changed directories.
-        if _from_home(dest):
-            options.append('--rsync-path=cd "${HOME:?}" && exec rsync')
-            dest = "." + dest[1:]
-
-        # Use the same OpenSSH options as a remote command.
-        rsh = f"--rsh={shlex.join(_SSH)}"
-        args = ["rsync", *options, *extra_args, rsh, "--", source, f"{host}:{dest}"]
-        stdout = self._execute(args, timeout=timeout).stdout
-        return bool(_CHANGE.search(stdout) or _CREATED.search(stdout))
+    # Use the same OpenSSH options as a remote command.
+    rsh = f"--rsh={shlex.join(_SSH)}"
+    args = ["rsync", *options, *extra_args, rsh, "--", source, f"{host}:{dest}"]
+    stdout = (await _execute(args, remote=True, timeout=timeout)).stdout
+    return bool(_CHANGE.search(stdout) or _CREATED.search(stdout))
