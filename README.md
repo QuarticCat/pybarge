@@ -185,6 +185,27 @@ percent signs in cron commands as `\%`.
 For local work such as building each branch, `run.map(fn, items)` runs
 in parallel over distinct inputs and returns a dictionary of results.
 
+### Run commands on the controller
+
+Use `local.command()` for literal arguments and `local.shell()` for POSIX
+shell scripts. Both accept `cwd`, `check` and UTF-8 text `input` and return
+a `CommandResult`, just like the corresponding methods on a target.
+
+```python
+from pybarge import local
+
+
+async def build() -> str:
+    revision = await local.command(["git", "rev-parse", "HEAD"], cwd="project")
+    await local.shell("make build && make package", cwd="project")
+    return revision.stdout.strip()
+```
+
+A local `cwd` can be relative to the controller's working directory. It
+applies only to the child process. Inventory timeouts apply only to remote
+operations. Use `asyncio.timeout()` for a local deadline. For binary output,
+write the artifact to disk or use `asyncio.create_subprocess_exec()` directly.
+
 ### Retry a task
 
 Retries are off by default. Set `retries` to the number of extra attempts

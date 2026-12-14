@@ -1,5 +1,6 @@
-"""Non-interactive OpenSSH commands and one-way rsync transfers."""
+"""Local commands, non-interactive OpenSSH commands and one-way rsync transfers."""
 
+import asyncio
 import os
 import re
 import shlex
@@ -29,16 +30,16 @@ _EXTRA = re.compile(r"-z|--compress|--(?:timeout|bwlimit|compress-level|include|
 
 @dataclass(frozen=True, slots=True)
 class CommandResult:
-    """Captured result of one remote command, including both output streams.
+    """Captured result of one command, including both output streams.
 
     Attributes:
-        returncode: Exit status reported by SSH. Zero normally means success.
-            Nonzero statuses are available when `check=False`. An SSH status
-            of 255 or a local signal raises an error before a result is returned.
+        returncode: Exit status of the program or SSH. Zero normally means success.
+            Nonzero statuses are available when `check=False`. For remote operations,
+            SSH status 255 or signal termination always raises an error.
         stdout: Standard output decoded as UTF-8, including trailing newlines.
             Invalid UTF-8 raises `UnicodeDecodeError` during capture.
-        stderr: Standard error from the remote command and SSH client. Invalid
-            UTF-8 is replaced. A successful command can still write here.
+        stderr: Standard error, including SSH diagnostics for remote commands.
+            Invalid UTF-8 is replaced. Successful commands can write here.
 
     The exit status alone cannot tell whether the target changed. Use the
     command's output or a separate check to determine what changed.
@@ -58,10 +59,99 @@ def _from_home(path: str) -> bool:
     raise ValueError("Remote paths must be absolute or start with ~ or ~/")
 
 
-def _signal(child: subprocess.Popen[bytes], sig: signal.Signals) -> None:
+def _signal(child: asyncio.subprocess.Process | subprocess.Popen[bytes], sig: signal.Signals) -> None:
     """Signal the local process group if it is still running."""
     with suppress(ProcessLookupError):
         os.killpg(child.pid, sig)
+
+
+def _validate_argv(argv: Sequence[str]) -> None:
+    """Require separate arguments for both local and remote commands."""
+    if not isinstance(argv, Sequence) or isinstance(argv, str) or not argv:
+        raise TypeError("Expected a non-empty sequence of string arguments")
+    if not all(isinstance(arg, str) for arg in argv):
+        raise TypeError("Command arguments must be strings")
+
+
+def _check_exit(program: str, code: int, stderr: bytes, *, remote: bool, check: bool) -> None:
+    """Report uncertain remote outcomes even when exit checking is disabled."""
+    unknown = remote and (code == 255 or code < 0)
+    if not unknown and (code == 0 or not check):
+        return
+
+    # Keep command arguments, stdin and stdout out of diagnostics.
+    message = f"{program} exited {code}"
+    if unknown:
+        message += " (outcome unknown)"
+    summary = " ".join(stderr[:512].decode("utf-8", "replace").split())
+    detail = "".join(char for char in summary if char.isprintable())
+    raise RuntimeError(f"{message}: {detail}" if detail else message)
+
+
+async def _execute(
+    args: Sequence[str],
+    *,
+    remote: bool,
+    cwd: str | os.PathLike[str] | None = None,
+    timeout: float | None = None,
+    check: bool = True,
+    input: str | None = None,
+) -> CommandResult:
+    """Own one local process group, including the SSH child of rsync."""
+    data = input.encode() if input is not None else None
+
+    # Create a separate process group without invoking a local shell.
+    spawn = asyncio.create_task(
+        asyncio.create_subprocess_exec(
+            *args,
+            cwd=cwd,
+            stdin=asyncio.subprocess.DEVNULL if data is None else asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            process_group=0,
+        )
+    )
+
+    # Keep the child handle even if cancellation arrives during process creation.
+    try:
+        child = await asyncio.shield(spawn)
+    except asyncio.CancelledError:
+        child = await spawn
+        _signal(child, signal.SIGKILL)
+        await child.communicate()
+        raise
+
+    # Keep draining both pipes while stopping the group, even with large output.
+    streams = asyncio.create_task(child.communicate(data))
+    try:
+        async with asyncio.timeout(timeout):
+            stdout, stderr = await asyncio.shield(streams)
+    except TimeoutError:
+        _signal(child, signal.SIGKILL)
+        await streams
+        raise TimeoutError(f"{args[0]} timed out after {timeout}s (outcome unknown)") from None
+
+    # Give interrupted commands a second to stop before forcing the group down.
+    except asyncio.CancelledError:
+        _signal(child, signal.SIGTERM)
+        try:
+            async with asyncio.timeout(1):
+                await asyncio.shield(streams)
+        except TimeoutError, asyncio.CancelledError:
+            _signal(child, signal.SIGKILL)
+            await streams
+        raise
+
+    # A pipe error can end communication while the process is still running.
+    except BaseException:
+        _signal(child, signal.SIGKILL)
+        await child.wait()
+        raise
+
+    # Check the exit status before decoding potentially invalid output.
+    code = await child.wait()
+    _check_exit(args[0], code, stderr, remote=remote, check=check)
+    return CommandResult(code, stdout.decode(), stderr.decode(errors="replace"))
 
 
 class Transport:
@@ -135,18 +225,8 @@ class Transport:
             except subprocess.TimeoutExpired:
                 raise TimeoutError(f"{args[0]} timed out after {timeout}s (outcome unknown)") from None
 
-        # A lost SSH connection and a remote exit of 255 are indistinguishable.
         code = child.returncode
-        unknown = code == 255 or code < 0
-        if unknown or (check and code):
-            message = f"{args[0]} exited {code}"
-            if unknown:
-                message += " (outcome unknown)"
-
-            # Keep arguments, stdin and stdout out of command diagnostics.
-            summary = " ".join(stderr[:512].decode("utf-8", "replace").split())
-            detail = "".join(char for char in summary if char.isprintable())
-            raise RuntimeError(f"{message}: {detail}" if detail else message)
+        _check_exit(args[0], code, stderr, remote=True, check=check)
         return CommandResult(code, stdout.decode(), stderr.decode(errors="replace"))
 
     def command(
@@ -160,10 +240,7 @@ class Transport:
         timeout: float | None = None,
     ) -> CommandResult:
         """Quote argv for the remote login shell and capture both streams."""
-        if not isinstance(argv, Sequence) or isinstance(argv, str) or not argv:
-            raise TypeError("Expected a non-empty sequence of string arguments")
-        if not all(isinstance(arg, str) for arg in argv):
-            raise TypeError("Command arguments must be strings")
+        _validate_argv(argv)
 
         # Only the working directory supports home expansion.
         command = shlex.join(argv)
