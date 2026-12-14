@@ -8,8 +8,9 @@ import signal
 from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass
+from functools import cache
 
-_SSH = ("ssh", "-T", "-o", "BatchMode=yes")
+from platformdirs import user_runtime_path
 
 # Match rsync's eleven-character %i records. A leading dot can still
 # indicate a metadata update, but nine unchanged attributes are a no-op.
@@ -41,6 +42,20 @@ class CommandResult:
     returncode: int
     stdout: str
     stderr: str
+
+
+@cache
+def _ssh() -> tuple[str, ...]:
+    """Prepare a private OpenSSH control socket on the first remote call."""
+    args = ("ssh", "-T", "-o", "BatchMode=yes")
+    runtime = str(user_runtime_path("pybarge", ensure_exists=True))
+
+    # Linux allows 108 bytes, including /%C (41), OpenSSH's temporary suffix (17)
+    # and the trailing NUL. OpenSSH also expands ${...} in the directory name.
+    if len(os.fsencode(runtime)) > 49 or "${" in runtime:
+        return args
+    path = runtime.replace("%", "%%") + "/%C"
+    return (*args, "-o", "ControlMaster=auto", "-o", "ControlPersist=60s", "-S", path)
 
 
 def _from_home(path: str) -> bool:
@@ -164,7 +179,7 @@ async def command(
     if cwd is not None:
         directory = '"${HOME:?}"' + shlex.quote(cwd[1:]) if _from_home(cwd) else shlex.quote(cwd)
         command = f"cd {directory} && {command}"
-    return await _execute([*_SSH, host, command], remote=True, check=check, input=input, timeout=timeout)
+    return await _execute([*_ssh(), host, command], remote=True, check=check, input=input, timeout=timeout)
 
 
 async def rsync(
@@ -191,7 +206,7 @@ async def rsync(
         dest = "." + dest[1:]
 
     # Use the same OpenSSH options as a remote command.
-    rsh = f"--rsh={shlex.join(_SSH)}"
+    rsh = f"--rsh={shlex.join(_ssh())}"
     args = ["rsync", *options, *extra_args, rsh, "--", source, f"{host}:{dest}"]
     stdout = (await _execute(args, remote=True, timeout=timeout)).stdout
     return bool(_CHANGE.search(stdout) or _CREATED.search(stdout))

@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.15"
 license = "MIT"
 license-files = ["LICENSE"]
-dependencies = ["cappa>=0.33.0", "rich>=14"]
+dependencies = ["cappa>=0.33.0", "platformdirs>=4.15.0", "rich>=14"]
 
 [project.scripts]
 pybarge = "pybarge.cli:main"
