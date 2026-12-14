@@ -36,39 +36,26 @@ def task[F: Callable[..., Awaitable[object]]](
     retries: int | _INHERIT = _INHERIT,
     retry_delay: float | _INHERIT = _INHERIT,
 ) -> Callable[[F], F]:
-    """Give a task a title and configure remote timeouts and per-input retries.
+    """Set a task's display title and execution options.
 
-    Each omitted setting inherits from the target, then its group, then
-    the inventory. Local map inputs inherit only inventory retry settings.
+    Omitted options inherit from the target, group, then inventory.
+    `Run.map` inherits only inventory retry settings.
 
     Args:
-        title: Nonempty, printable, single-line text for the task heading.
-            Without a decorator the runner uses the function name, falling
-            back to the callable's class name.
-        timeout: Positive, finite seconds for each SSH or rsync call on the
-            target passed by `Run.each`. Omit to inherit the inventory limit
-            or pass `None` to clear it. Local `Run.map` work has no time limit.
-        retries: Extra attempts per target or distinct map input after an
-            ordinary exception. Defaults to zero. Each attempt calls the
-            whole function again, so only retry work that is safe to repeat.
-            Returned values, including invalid ones, never trigger a retry.
-        retry_delay: Seconds to wait between attempts. Defaults to 5.
-            Zero allows an immediate retry.
-
-    Returns:
-        A decorator that sets metadata on the original function and
-        returns the same function, preserving its signature and behavior.
-        The runner prints the title once per nonempty task invocation.
+        title: Display heading. Undecorated tasks use the function or class name.
+        timeout: Positive, finite seconds per SSH or rsync call in `Run.each`.
+            Use `None` to clear a limit. Local work has no timeout.
+        retries: Extra attempts per target or distinct input (default 0).
+            Exceptions retry the entire function. Invalid returns never retry.
+        retry_delay: Nonnegative, finite seconds between attempts (default 5).
 
     Raises:
-        TypeError: A timeout, retry count or delay has an invalid type.
-        ValueError: The title or timeout is invalid, the retry count is
-            negative or the delay is negative or nonfinite.
+        TypeError: An execution option has the wrong type.
+        ValueError: The title or an option value is invalid.
 
     Example:
         @task("Check SSH access", timeout=10, retries=2, retry_delay=1)
         async def probe(target: Target) -> None:
-            '''Check connectivity without changing the target.'''
             await target.command(["true"])
     """
     if not isinstance(title, str) or not title.strip() or not title.isprintable():
@@ -99,46 +86,31 @@ def _settings(fn: Callable[..., object]) -> _Task:
 
 
 class Run:
-    """Coordinate the tasks in a single playbook and track target outcomes.
+    """Coordinate one playbook run.
 
-    The CLI supplies a run to your playbook. In a Python program, create
-    one from an inventory and call `recap()` when the playbook finishes.
-    Await each task before starting the next one. Within a task, up to
-    `os.process_cpu_count() or 1` attempts can run concurrently.
-
-    Use `map` for shared work such as building a set of branches, then
-    pass the results to `each` to deploy to individual targets.
-
-    Attributes:
-        targets: Initial selection in inventory order, including targets
-            that later fail. A failed target skips subsequent `each` calls.
+    The CLI passes a `Run` to `playbook(run)`. Await each step before starting
+    the next. Each step runs up to `os.process_cpu_count() or 1` calls at once.
     """
 
     def __init__(self, inventory: Inventory, *, groups: Sequence[str] = (), targets: Sequence[str] = ()) -> None:
-        """Select targets for one playbook run without opening SSH connections.
+        """Select targets in inventory order without connecting to them.
 
         Args:
-            inventory: Mapping of groups to named targets. See `pybarge.inventory`
-                for the supported settings. The entire inventory is validated
-                before selection.
-            groups: Group names or case-sensitive globs. An empty sequence
-                includes every group. A single string is one selector.
-            targets: Target names or case-sensitive globs. An empty sequence
-                includes every target in the selected groups. A single string
-                is one selector. SSH aliases do not participate in matching.
+            inventory: Group and target mapping. See `pybarge.inventory`.
+                Validation covers the entire inventory before filtering.
+            groups: Group names or case-sensitive globs. Defaults to all groups.
+            targets: Target names or case-sensitive globs within those groups.
+                Defaults to all targets. SSH aliases do not participate.
 
-        Exact names take priority over globs. Matches within each filter
-        are combined, then the two filters are intersected in inventory
-        order. If nothing matches, `targets` is an empty tuple.
+        Each filter accepts a single string or a sequence. Exact names take
+        priority over globs. Matches within each filter are combined.
 
         Raises:
             TypeError: An inventory layer, key or setting has an invalid type.
-            ValueError: An inventory entry is invalid or a target name is duplicated.
+            ValueError: An entry is invalid or a target name is duplicated.
 
         Example:
             run = Run(inventory, groups=["production"], targets=["api-*"])
-            await playbook(run)
-            status = run.recap()
         """
         self._targets, self._defaults = resolve(inventory, groups, targets)
         self._map_failed = False
@@ -146,12 +118,10 @@ class Run:
 
     @property
     def targets(self) -> tuple[Target, ...]:
-        """Return the original selection as a tuple in inventory order.
+        """Original selection in inventory order, including failed targets.
 
-        The tuple includes failed targets and keeps separate entries for
-        targets sharing an SSH alias. Read `target.changed` and `target.failed`
-        here to inspect cumulative outcomes. Task overrides leave the
-        original inventory settings intact.
+        Targets retain their inventory settings and cumulative `changed`
+        and `failed` flags.
         """
         return self._targets
 
@@ -232,34 +202,25 @@ class Run:
                 raise exc.exceptions[0] from None
 
     async def map[K: Hashable, R](self, fn: Callable[[K], Awaitable[R]], items: Iterable[K], /) -> dict[K, R]:
-        """Run a function concurrently on distinct inputs on the controller.
+        """Run `fn(item)` concurrently on the controller for each distinct input.
 
         Args:
-            fn: Async function passed by position and called as
-                `fn(item)` for each distinct key. Retries apply independently
-                to each key. Return a resolved result, including `False`
-                or `None`. Awaitables and async generators fail the task.
-                Raise an exception to signal failure.
-            items: Iterable of hashable keys passed by position. The runner
-                consumes it before starting work and combines equal keys
-                using dictionary semantics. Use short, non-sensitive keys
-                because their string representations appear in the log.
+            fn: Async function returning a resolved value, including `None`.
+                Each input retries independently on exceptions. Returning an
+                awaitable or async generator fails that input.
+            items: Hashable keys, collected before execution. Keys appear
+                in the log, so keep them short and free of secrets.
 
         Returns:
-            A dictionary of keys to results in order of first appearance,
-            regardless of completion order. Empty input returns an empty
-            dictionary and produces no task output. These results do not
-            affect the change flags of individual targets.
+            Results keyed by input in first-seen order.
 
         Raises:
-            TypeError: The function is synchronous or an input is unhashable.
-            pybarge.runner.PlaybookError: One or more calls failed. The runner
-                waits for the other calls and records a failed run. No partial
-                dictionary is returned.
+            TypeError: The function is synchronous or a key is unhashable.
+            pybarge.runner.PlaybookError: At least one input failed. The runner
+                waits for all inputs and discards partial results.
 
         Example:
             artifacts = await run.map(build, ["main", "stable", "main"])
-            # Both builds have finished and the two results are ready to use.
             await run.each(upload, artifacts)
         """
         settings = _settings(fn)
@@ -284,40 +245,24 @@ class Run:
         *args: P.args,
         **kwargs: P.kwargs,
     ) -> None:
-        """Run one task concurrently on every target that has not failed.
+        """Run `fn(target, *args, **kwargs)` concurrently on eligible targets.
+
+        An empty selection skips the task. Targets retry independently
+        and skip later tasks on failure.
 
         Args:
-            fn: Async function passed by position and called as
-                `fn(target, *args, **kwargs)`. Return `None` on success or
-                raise an exception to fail the target. Use `target.mark_changed()`
-                for changes made by commands. `target.rsync()` and `target.cron()`
-                record changes automatically.
-            *args: Additional positional arguments passed after each target.
-                All calls receive the same objects. Avoid shared mutations.
-            **kwargs: Keyword arguments forwarded to every invocation of `fn`.
-
-        Returns:
-            None. Inspect `changed` and `failed` on the targets in `run.targets`
-            for cumulative results. Each task reports its own changes across
-            all attempts. An empty selection produces no output.
-
-            After retries are exhausted, a failed target skips future `each`
-            calls. Other targets continue, including those on the same host.
-            Coordinate concurrent writes to shared resources.
+            fn: Async task. Return `None` on success or raise on failure.
 
         Raises:
             TypeError: The task function is synchronous.
-            pybarge.runner.PlaybookError: All selected targets failed in this
-                or earlier tasks, or a task returned a value other than `None`.
-                A bad return value aborts the task even if other targets succeeded.
+            pybarge.runner.PlaybookError: All selected targets failed, or a
+                task returned a non-`None` value.
 
         Example:
             async def check(target: Target, filename: str) -> None:
-                '''Check for a required file.'''
                 await target.command(["test", "-f", filename], cwd="~/app")
 
             await run.each(check, "app.conf")
-            failed = [t.name for t in run.targets if t.failed]
         """
         if not self.targets:
             return
@@ -335,19 +280,13 @@ class Run:
             raise PlaybookError("All targets failed")
 
     def recap(self) -> int:
-        """Print the current target totals to stderr and return the run status.
+        """Print target totals to stderr and return the run's exit status.
 
-        Each target counts once. Failure takes precedence over any recorded
-        change, and a change takes precedence over an unchanged result. A
-        target with no recorded outcome counts as not started. Warnings count
-        separately and leave the exit status unchanged.
-
-        The CLI prints this summary automatically when the playbook exits.
+        Each target counts once. Failure takes precedence over changes.
+        Warnings count separately and leave the exit status unchanged.
 
         Returns:
-            1 if any target or `map` task failed, otherwise 0. Local map
-            inputs never count as targets. Printing the recap preserves the
-            accumulated state.
+            1 if any target or `map` task failed, otherwise 0.
         """
         counts: Counter[str] = Counter()
         for target in self.targets:

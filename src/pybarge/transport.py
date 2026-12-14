@@ -28,19 +28,14 @@ _EXTRA = re.compile(r"-z|--compress|--(?:timeout|bwlimit|compress-level|include|
 
 @dataclass(frozen=True, slots=True)
 class CommandResult:
-    """Captured result of one command, including both output streams.
+    """Captured command output and exit status.
 
     Attributes:
-        returncode: Exit status of the program or SSH. Zero normally means success.
-            Nonzero statuses are available when `check=False`. For remote operations,
-            SSH status 255 or signal termination always raises an error.
+        returncode: Exit status of the program or SSH.
         stdout: Standard output decoded as UTF-8, including trailing newlines.
             Invalid UTF-8 raises `UnicodeDecodeError` during capture.
         stderr: Standard error, including SSH diagnostics for remote commands.
-            Invalid UTF-8 is replaced. Successful commands can write here.
-
-    The exit status alone cannot tell whether the target changed. Use the
-    command's output or a separate check to determine what changed.
+            Invalid UTF-8 is replaced.
     """
 
     returncode: int

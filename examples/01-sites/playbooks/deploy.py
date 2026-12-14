@@ -18,14 +18,13 @@ def site_dir(t: Target) -> str:
 
 @task("Sync sites")
 async def sync(t: Target) -> None:
-    """Upload the site's build output and report whether it changed."""
+    """Upload the site's build output."""
     await t.rsync(f"dist/{field(t, 'site')}/", site_dir(t) + "/")
 
 
 @task("Check home pages")
 async def verify(t: Target) -> None:
     """Check that the deployed home page exists and is nonempty."""
-    # A read-only check reports no change, even after a successful upload.
     await t.command(["test", "-s", "index.html"], cwd=site_dir(t))
 
 

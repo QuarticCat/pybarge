@@ -35,7 +35,6 @@ async def shell(
 ) -> CommandResult:
     """Run a dedented script with the controller's POSIX shell.
 
-    Use `command` for literal arguments. Pass data through `input` to
-    keep it separate from the shell source.
+    Pass data through `input` to keep it separate from the shell source.
     """
     return await command(["sh", "-c", dedent(script)], cwd=cwd, check=check, input=input)

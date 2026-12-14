@@ -1,33 +1,21 @@
-"""Define an inventory as a Python mapping from group names to target mappings.
+"""Map groups to targets in a Python file exporting `inventory`.
 
-The optional `Inventory` type annotation describes the shape of the mapping.
-Each group maps unique target names to their settings. Use an empty mapping
-for a target with no overrides. Groups and inventories may be empty.
+Each target has a unique name and belongs to one group. Use `{}` for a
+target with no overrides. Groups and inventories may be empty.
 
 Reserved keys:
-    $vars: Defaults at the inventory or group level. Group values override
-        inventory values and target settings override both. Each override
-        replaces the entire value, including any nested mapping or list.
-    $timeout: Positive, finite seconds per remote operation. Set it inside
-        `$vars` for shared defaults or directly on a target. Omit to inherit
-        or set to `None` to remove a limit. The default is unlimited.
-    $retries: Extra attempts after a task raises an exception. Set to zero
-        to disable retries. The default is zero.
-    $retry_delay: Nonnegative, finite seconds between attempts. The default
-        is five seconds. Zero allows an immediate retry.
-    $host: OpenSSH alias for one target. It defaults to the target name.
-        Multiple targets may share an alias. An alias must start with an
-        ASCII letter or digit and contain only those characters, dots,
-        underscores and hyphens.
+    $vars: Inventory or group defaults. Target values override group
+        defaults, which override inventory defaults. Each override
+        replaces the entire value, including nested mappings and lists.
+    $host: OpenSSH alias, defaulting to the target name. May be shared.
+    $timeout: Positive, finite seconds per remote call. `None` clears
+        the limit and is the default.
+    $retries: Extra attempts after an exception (default 0).
+    $retry_delay: Nonnegative, finite seconds between attempts (default 5).
 
-Set `$timeout`, `$retries` and `$retry_delay` in `$vars` or on a target.
-Each explicit `@task` option overrides its corresponding target setting.
-Local map inputs inherit only the inventory's retry settings.
+Set execution options in `$vars` or directly on a target.
 
-Keys must be strings. Each target belongs to one group and its name must
-be unique across the inventory. Other keys starting with `$` are rejected
-at these levels. Ordinary settings such as `host` remain in `Target.vars`.
-The loader validates the whole inventory before applying any filters.
+Unknown `$` keys are rejected. Ordinary settings such as `host` appear in `Target.vars`.
 
 Example:
     inventory: Inventory = {
@@ -49,9 +37,6 @@ Example:
             },
         },
     }
-
-Here `blue` inherits four workers and `green` overrides the count with eight.
-Both connect to `web01` and appear in declaration order.
 """
 
 import fnmatch
@@ -74,13 +59,7 @@ _SETTINGS = (_TIMEOUT, _RETRIES, _RETRY_DELAY)
 
 type Group = Mapping[str, Vars]
 type Inventory = Mapping[str, Group | Vars]
-"""Type annotation for the mapping exported as `inventory` in a Python file.
-
-Map groups to named targets. Set defaults under `$vars` at the top level
-or within a group and override them directly on each target. Use `$timeout`
-for operation limits and `$host` on a target to choose an SSH alias.
-See `pybarge.inventory` for an example.
-"""
+"""Type of the inventory mapping. See `pybarge.inventory` for an example."""
 
 
 @dataclass(frozen=True, slots=True)

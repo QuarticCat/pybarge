@@ -91,15 +91,8 @@ def _execute(args: Args) -> int:
 def main() -> int:
     """Run a playbook using the process command line.
 
-    Pass the inventory file first and the playbook file second. Both are
-    executed as Python code on the controller. The inventory must export
-    `inventory`. The playbook is loaded only after selection succeeds and
-    must define an async `playbook(run)` that returns `None`.
-
-    Repeat `-g` to combine groups or `-t` to combine target names. Using both
-    selects the intersection in inventory order. Exact names take priority
-    over case-sensitive shell globs. Quote globs in your shell. If nothing
-    matches, the CLI still calls `playbook(run)` with an empty `run.targets`.
+    Both files execute on the controller. The CLI loads the playbook after
+    inventory validation and calls `playbook(run)` even for an empty selection.
 
     Returns:
         0 on success, 1 for a recorded deployment failure or 130 after

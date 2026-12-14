@@ -11,27 +11,10 @@ printf 'Staff only\n' > dist/internal/index.html
 uv run pybarge inventories/demo.py playbooks/deploy.py
 ```
 
-Each site gets its own row, even though both use the same SSH alias.
+The first upload reports `CHANGED` for each site. The home page checks
+report `OK`. Run the last command again and both steps should report `OK`.
 
-```text
---> Sync sites  (2/2)
-    [public]  CHANGED
-    [staff]   CHANGED
-
---> Check home pages  (2/2)
-    [public]  OK
-    [staff]   OK
-
---> Recap  (2 targets)  2 changed  0 unchanged  0 failed
-```
-
-The read-only check reports `OK`. Both targets still have `t.changed` set
-because the upload changed their files. After both steps, you can inspect
-the successful updates in the playbook with
-`[t.name for t in run.targets if t.changed and not t.failed]`.
-
-Run the last command again. Both sites should report `OK`. To update only
-the staff site, select it by name.
+To update only the staff site, select it by name.
 
 ```sh
 printf 'Staff news\n' > dist/internal/index.html
