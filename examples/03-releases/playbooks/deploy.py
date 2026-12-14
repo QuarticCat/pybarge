@@ -34,7 +34,7 @@ def prepare(stage: Path, source: str, zone: str) -> None:
 
 
 @task("Install selected builds and settings")
-async def install(t: Target, builds: dict[str, str]) -> bool:
+async def install(t: Target, builds: dict[str, str]) -> None:
     """Bundle the shared artifact with a target-specific time zone."""
     dest = directory(t)
     zone = t.vars["zone"]
@@ -51,28 +51,27 @@ async def install(t: Target, builds: dict[str, str]) -> bool:
         except asyncio.CancelledError:
             await files
             raise
-        return await t.rsync(f"{stage}/", f"{dest}/app/", extra_args=["--timeout=30"])
+        await t.rsync(f"{stage}/", f"{dest}/app/", extra_args=["--timeout=30"])
 
 
 @task("Activate releases")
-async def activate(t: Target) -> bool:
+async def activate(t: Target) -> None:
     """Let the application decide whether the live clock needs a restart."""
     interval = t.vars["interval"]
     if type(interval) is not int or not 1 <= interval <= 5:
         raise ValueError("Expected an interval of 1 to 5 seconds")
     result = await t.command(["sh", "app/clock.sh", "start", str(interval)], cwd=directory(t))
-    return result.stdout == "changed\n"
+    t.mark_changed(result.stdout == "changed\n")
 
 
 @task("Verify releases")
-async def verify(t: Target) -> bool:
+async def verify(t: Target) -> None:
     """Require the application's readiness check to succeed."""
     await t.command(["sh", "app/clock.sh", "status"], cwd=directory(t))
-    return False
 
 
 @task("Publish display links")
-async def publish(t: Target) -> bool:
+async def publish(t: Target) -> None:
     """Expose the latest tick without replacing an unrelated file or link."""
     result = await t.shell(
         f"""
@@ -88,7 +87,7 @@ async def publish(t: Target) -> bool:
         """,
         cwd=directory(t),
     )
-    return result.stdout == "changed\n"
+    t.mark_changed(result.stdout == "changed\n")
 
 
 async def playbook(run: Run) -> None:

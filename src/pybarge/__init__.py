@@ -5,12 +5,14 @@ Use `Inventory` to annotate the mapping in an inventory file. See
 
 Create a `Run(inventory)` or use the run supplied by the CLI. Await
 `run.each(fn)` to run an async task on each eligible target. The task
-receives a `Target` first and returns a boolean change flag.
+receives a `Target` first. Both the task and `run.each` return `None`.
+Call `target.mark_changed()` to record a change. Read `changed` and `failed`
+on each target in `run.targets` to inspect the run so far.
 Use `@task("Title")` to label the task in the output.
 
 Await `Target.command`, `Target.shell` or `Target.python` to obtain a
 `CommandResult` with captured output. `Target.rsync` and `Target.cron`
-return a change flag when awaited.
+automatically record changes and return `None`.
 
 Use `local.command` and `local.shell` to run programs and scripts on the controller.
 """

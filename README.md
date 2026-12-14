@@ -50,10 +50,9 @@ from pybarge import Run, Target, task
 
 
 @task("Check SSH access", timeout=10)
-async def probe(t: Target) -> bool:
+async def probe(t: Target) -> None:
     """Check connectivity without changing the target."""
     await t.command(["true"])
-    return False
 
 
 async def playbook(run: Run) -> None:
@@ -87,7 +86,7 @@ select matching targets within the selected groups. Quote shell globs.
 
 Unmatched selectors contribute no targets. If the inventory is empty or
 no targets match, the playbook still runs with an empty `run.targets`.
-`await run.each(fn)` returns `{}` without calling the task. Local work, including
+`await run.each(fn)` skips the task. Local work, including
 `run.map()` with its own inputs, still runs.
 
 Each target has a unique name and belongs to one group. Read your application
@@ -158,9 +157,9 @@ Define the playbook and its tasks with `async def`. Await each `run.each()`
 or `run.map()` call before starting the next step on the same run. Within a
 step, up to `os.process_cpu_count() or 1` inputs run concurrently.
 
-`await run.each(fn)` runs `fn(t)` on the selected targets and waits for them
-to finish. Return `True` for a change and `False` for no change. Raise an
-exception to fail a target. Later tasks continue on the remaining targets.
+`await run.each(fn)` runs `fn(t)` on each selected target and waits for them
+to finish. Both `run.each()` and the task return `None`. Raise an exception
+to fail a target. Later tasks continue on the remaining targets.
 
 Use `@task("Upload", timeout=120)` to override the inventory limit whenever
 `run.each()` runs this task. Each SSH or rsync call on `t` gets its own 120 seconds.
@@ -172,8 +171,9 @@ it for this task. The limit does not cover local Python code or the task as a wh
 | `await t.command(["uname", "-s"])` | Run a program with literal arguments. Read output with `.stdout`. |
 | `await t.shell('echo "$HOME"')` | Run a script with shell expansion, pipes or redirects. |
 | `await t.python("print(input().upper())", input="hello")` | Run an isolated Python script with data on stdin. |
-| `await t.rsync("dist/", "~/site/")` | Upload the contents of `dist/` and return whether anything changed. |
-| `await t.cron(...)` | Manage a named cron job and return whether it changed. |
+| `await t.rsync("dist/", "~/site/")` | Upload the contents of `dist/` to `~/site/`. |
+| `await t.cron(...)` | Create, update or remove a named cron job. |
+| `t.mark_changed()` | Record a change made by a command. |
 | `t.warn(message)` | Report a warning without failing the target. |
 
 Commands raise on nonzero exits by default.
@@ -188,6 +188,39 @@ percent signs in cron commands as `\%`.
 
 For local work such as building each branch, `await run.map(fn, items)`
 awaits `fn(item)` for each distinct input and returns a dictionary of results.
+
+### Report changes
+
+Each task starts with a fresh change flag per target. `t.rsync()` and
+`t.cron()` record changes automatically and return `None`.
+
+For other commands, call `t.mark_changed()` after making a change or pass
+a condition. For example, suppose a script prints `changed` when it updates a file.
+
+```python
+@task("Apply configuration")
+async def configure(t: Target) -> None:
+    result = await t.command(["./configure"], cwd="~/app")
+    t.mark_changed(result.stdout.strip() == "changed")
+```
+
+`t.mark_changed(False)` leaves earlier changes intact. A read-only check
+can report `OK` even when a previous task changed the target.
+
+Read `t.changed` and `t.failed` inside a task or on the targets in
+`run.targets`. Both flags start out false and cover the whole run.
+For example, after uploading files and checking them, you can list the
+targets that changed and passed verification.
+
+```python
+await run.each(upload)
+await run.each(verify)
+ready = [t.name for t in run.targets if t.changed and not t.failed]
+```
+
+If verification fails after an upload changed files, both flags are true.
+The recap counts that target once as failed. If all selected targets fail,
+`run.each()` raises `PlaybookError`.
 
 ### Run commands on the controller
 
@@ -219,16 +252,16 @@ accepts fractional seconds or zero. Waiting to retry frees a concurrency slot.
 
 ```python
 @task("Wait for readiness", timeout=5, retries=3, retry_delay=2)
-async def verify(t: Target) -> bool:
+async def verify(t: Target) -> None:
     """Check the service up to four times, two seconds apart."""
     await t.command(["curl", "-fsS", "http://localhost:8080/health"])
-    return False
 ```
 
-Returning `False` succeeds without a change. Invalid return values fail
-without retries. Each attempt repeats the entire function with fresh
-timeouts for its remote calls. Only retry work that is safe to repeat,
-especially when a timed-out command could still be running remotely.
+Each attempt repeats the entire function with fresh timeouts for its remote
+calls. A change recorded before an exception still counts if a retry succeeds.
+Returning a value other than `None` from a target task aborts the run without
+retrying. Only retry work that is safe to repeat, especially when a timed-out
+command could still be running remotely.
 
 ## Run from Python
 

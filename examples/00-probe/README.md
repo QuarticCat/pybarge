@@ -7,8 +7,8 @@ Use a host named `web` in your OpenSSH configuration, or replace `web` in
 uv run pybarge inventories/demo.py playbooks/probe.py
 ```
 
-[The playbook](playbooks/probe.py) runs `true` on the remote host. It returns
-`False` because the check makes no changes.
+[The playbook](playbooks/probe.py) runs `true` on the remote host. The check
+makes no changes, so a successful run reports one unchanged target.
 
 ```text
 --> probe  (1/1)

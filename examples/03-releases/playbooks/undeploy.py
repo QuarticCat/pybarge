@@ -6,7 +6,7 @@ from pybarge import Run, Target, task
 
 
 @task("Retire displays")
-async def retire(t: Target) -> bool:
+async def retire(t: Target) -> None:
     """Remove the expected public link and request a graceful shutdown."""
     if not re.fullmatch(r"[a-z][a-z0-9-]*", t.name):
         raise ValueError("Use a simple lowercase display name")
@@ -30,7 +30,7 @@ async def retire(t: Target) -> bool:
         fi
         """
     )
-    return "changed" in result.stdout.splitlines()
+    t.mark_changed("changed" in result.stdout.splitlines())
 
 
 async def playbook(run: Run) -> None:

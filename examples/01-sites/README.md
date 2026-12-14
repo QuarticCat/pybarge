@@ -21,7 +21,14 @@ Each site gets its own row, even though both use the same SSH alias.
 --> Check home pages  (2/2)
     [public]  OK
     [staff]   OK
+
+--> Recap  (2 targets)  2 changed  0 unchanged  0 failed
 ```
+
+The read-only check reports `OK`. Both targets still have `t.changed` set
+because the upload changed their files. After both steps, you can inspect
+the successful updates in the playbook with
+`[t.name for t in run.targets if t.changed and not t.failed]`.
 
 Run the last command again. Both sites should report `OK`. To update only
 the staff site, select it by name.

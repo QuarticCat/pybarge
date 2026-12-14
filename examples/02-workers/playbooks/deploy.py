@@ -14,12 +14,12 @@ def directory(t: Target) -> str:
 
 
 @task("Install clock scripts")
-async def upload(t: Target, artifact: Path) -> bool:
+async def upload(t: Target, artifact: Path) -> None:
     """Install the selected script under a stable remote name."""
     # Concurrent rsync --mkpath calls can race on a shared parent directory.
     dest = directory(t)
     await t.command(["mkdir", "-p", dest.removeprefix("~/")], cwd="~")
-    return await t.rsync(
+    await t.rsync(
         artifact,
         f"{dest}/clock.sh",
         extra_args=["--compress", "--timeout=30"],
@@ -27,7 +27,7 @@ async def upload(t: Target, artifact: Path) -> bool:
 
 
 @task("Configure time zones")
-async def configure(t: Target) -> bool:
+async def configure(t: Target) -> None:
     """Replace the zone file only when its contents change."""
     zone = t.vars["zone"]
     if not isinstance(zone, str) or not re.fullmatch(r"[a-zA-Z_]+(/[a-zA-Z_]+)*", zone):
@@ -49,11 +49,11 @@ async def configure(t: Target) -> bool:
         cwd=directory(t),
         input=zone + "\n",
     )
-    return result.stdout == "changed\n"
+    t.mark_changed(result.stdout == "changed\n")
 
 
 @task("Start or refresh clocks")
-async def activate(t: Target) -> bool:
+async def activate(t: Target) -> None:
     """Reconcile the running clock with its script, zone and interval."""
     interval = t.vars["interval"]
     if type(interval) is not int or not 1 <= interval <= 5:
@@ -92,11 +92,11 @@ async def activate(t: Target) -> bool:
         """,
         cwd=directory(t),
     )
-    return result.stdout == "changed\n"
+    t.mark_changed(result.stdout == "changed\n")
 
 
 @task("Verify clocks")
-async def verify(t: Target) -> bool:
+async def verify(t: Target) -> None:
     """Require a recent tick from a worker that still holds its lock."""
     result = await t.shell(
         """
@@ -110,7 +110,6 @@ async def verify(t: Target) -> bool:
     )
     if result.returncode != 75:
         raise RuntimeError("Clock is stopped or stale, inspect worker.log")
-    return False
 
 
 async def playbook(run: Run) -> None:

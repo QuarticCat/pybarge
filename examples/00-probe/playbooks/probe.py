@@ -3,10 +3,9 @@
 from pybarge import Run, Target
 
 
-async def probe(t: Target) -> bool:
+async def probe(t: Target) -> None:
     """Confirm that the remote login shell can execute a command."""
     await t.command(["true"])
-    return False
 
 
 async def playbook(run: Run) -> None:

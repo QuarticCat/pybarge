@@ -67,10 +67,9 @@ def task[F: Callable[..., Awaitable[object]]](
 
     Example:
         @task("Check SSH access", timeout=10, retries=2, retry_delay=1)
-        async def probe(target: Target) -> bool:
+        async def probe(target: Target) -> None:
             '''Check connectivity without changing the target.'''
             await target.command(["true"])
-            return False
     """
     if not isinstance(title, str) or not title.strip() or not title.isprintable():
         raise ValueError("Task titles must be nonempty single-line strings")
@@ -142,7 +141,6 @@ class Run:
             status = run.recap()
         """
         self._targets, self._defaults = resolve(inventory, groups, targets)
-        self._status: dict[str, str] = {}
         self._map_failed = False
         self._warning_count = 0
 
@@ -151,8 +149,9 @@ class Run:
         """Return the original selection as a tuple in inventory order.
 
         The tuple includes failed targets and keeps separate entries for
-        targets sharing an SSH alias. Use it to derive inputs for the whole
-        selection. Use `each` to operate on the targets still eligible to run.
+        targets sharing an SSH alias. Read `target.changed` and `target.failed`
+        here to inspect cumulative outcomes. Task overrides leave the
+        original inventory settings intact.
         """
         return self._targets
 
@@ -161,41 +160,27 @@ class Run:
         reporter: output.TaskOutput[K],
         inputs: Mapping[K, Target | Settings],
         work: Callable[[K], Awaitable[R]],
-    ) -> dict[K, R]:
+        results: dict[K, R] | None = None,
+    ) -> None:
         """Give each input an independent retry budget and report it once."""
         slots = asyncio.Semaphore(os.process_cpu_count() or 1)
-        results: dict[K, R] = {}
 
-        def report(key: K, status: str, detail: str = "") -> None:
+        def report(key: K, error: str | None = None) -> None:
             """Only target outcomes and warnings contribute to the target recap."""
-            settings = inputs[key]
-            warnings = ()
-            if isinstance(settings, Target):
-                warnings = tuple(settings._warnings)
+            status = "OK" if error is None else "FAILED"
+            target = inputs[key]
+            warnings: Sequence[str] = ()
+            if isinstance(target, Target):
+                target._state.started = True
+                if error is not None:
+                    target._state.failed = True
+                elif target._task.changed:
+                    status = "CHANGED"
+
+                # Display only this task's warnings and count them once per run.
+                warnings = target._task.warnings
                 self._warning_count += len(warnings)
-                if status != "OK" or settings.name not in self._status:
-                    self._status[settings.name] = status
-            reporter.result(key, status, detail, warnings)
-
-        def record_success(key: K, result: R) -> None:
-            """Validate results without retrying invalid return values."""
-            if isinstance(result, CoroutineType):
-                result.close()
-
-            # Only target tasks return a change flag. Map results can include None.
-            status = "OK"
-            if isinstance(inputs[key], Target):
-                if not isinstance(result, bool):
-                    report(key, "FAILED", "Expected a boolean change flag")
-                    raise PlaybookError(f"Invalid task return on {key}, expected bool")
-                status = "CHANGED" if result else "OK"
-            elif isawaitable(result) or isasyncgen(result):
-                report(key, "FAILED", "Expected a resolved task result")
-                return
-
-            # Only successful inputs appear in the returned mapping.
-            results[key] = result
-            report(key, status)
+            reporter.result(key, status, error or "", warnings)
 
         async def execute(key: K, settings: Target | Settings) -> None:
             """Release the slot before sleeping so other inputs can make progress."""
@@ -212,16 +197,30 @@ class Run:
                 # Collect warnings even when cancellation interrupts a retry delay.
                 except asyncio.CancelledError:
                     if started:
-                        report(key, "FAILED", "Cancelled")
+                        report(key, "Cancelled")
                     raise
 
                 # Ordinary failures do not cancel sibling tasks.
                 except Exception as exc:  # noqa: BLE001
                     if attempt == settings.retries:
-                        report(key, "FAILED", output.error_summary(exc))
-                else:
-                    record_success(key, result)
-                    return
+                        report(key, output.error_summary(exc))
+                    continue
+
+                # Invalid returns never retry. Close accidentally returned coroutines.
+                if isinstance(result, CoroutineType):
+                    result.close()
+
+                # Map tasks return resolved values. Target tasks must return None.
+                if results is not None:
+                    if isawaitable(result) or isasyncgen(result):
+                        report(key, "Expected a resolved task result")
+                        return
+                    results[key] = result
+                elif result is not None:
+                    report(key, "Expected None from a target task")
+                    raise PlaybookError(f"Invalid task return on {key}, expected None")
+                report(key)
+                return
 
         # Abort siblings on a script error and expose the original playbook error.
         with reporter.display():
@@ -231,7 +230,6 @@ class Run:
                         group.create_task(execute(key, settings))
             except* PlaybookError as exc:
                 raise exc.exceptions[0] from None
-        return {key: results[key] for key in inputs if key in results}
 
     async def map[K: Hashable, R](self, fn: Callable[[K], Awaitable[R]], items: Iterable[K], /) -> dict[K, R]:
         """Run a function concurrently on distinct inputs on the controller.
@@ -272,72 +270,69 @@ class Run:
         # Wait for every distinct input before failing a partial build.
         unit = "item" if len(keys) == 1 else "items"
         reporter = output.TaskOutput(settings.title, f"{len(keys)} {unit}", keys)
-        results = await self._run_task(reporter, keys, fn)
+        results: dict[K, R] = {}
+        await self._run_task(reporter, keys, fn, results)
         if failed := len(keys) - len(results):
             self._map_failed = True
             raise PlaybookError(f"{settings.title} failed for {failed} of {len(keys)} inputs")
-        return results
+        return {key: results[key] for key in keys}
 
     async def each[**P](
         self,
-        fn: Callable[Concatenate[Target, P], Awaitable[bool]],
+        fn: Callable[Concatenate[Target, P], Awaitable[None]],
         /,
         *args: P.args,
         **kwargs: P.kwargs,
-    ) -> dict[str, bool]:
+    ) -> None:
         """Run one task concurrently on every target that has not failed.
 
         Args:
             fn: Async function passed by position and called as
-                `fn(target, *args, **kwargs)`. Return `True` for a change or
-                `False` for success without a change. Raise an exception to
-                report a failure for this target.
+                `fn(target, *args, **kwargs)`. Return `None` on success or
+                raise an exception to fail the target. Use `target.mark_changed()`
+                for changes made by commands. `target.rsync()` and `target.cron()`
+                record changes automatically.
             *args: Additional positional arguments passed after each target.
                 All calls receive the same objects. Avoid shared mutations.
             **kwargs: Keyword arguments forwarded to every invocation of `fn`.
 
         Returns:
-            A dictionary mapping successful target names to their change flags
-            for this task, in inventory order. A later `False` does not erase
-            an earlier change from the final recap. An empty initial selection
-            returns an empty dictionary and produces no task output.
+            None. Inspect `changed` and `failed` on the targets in `run.targets`
+            for cumulative results. Each task reports its own changes across
+            all attempts. An empty selection produces no output.
 
-            After any retries, an ordinary exception excludes that target
-            from the result and future `each` calls. Other targets continue,
-            including those on the same host. Coordinate concurrent writes
-            to shared resources.
+            After retries are exhausted, a failed target skips future `each`
+            calls. Other targets continue, including those on the same host.
+            Coordinate concurrent writes to shared resources.
 
         Raises:
             TypeError: The task function is synchronous.
             pybarge.runner.PlaybookError: All selected targets failed in this
-                or earlier tasks, or a task returned a value other than a boolean.
+                or earlier tasks, or a task returned a value other than `None`.
                 A bad return value aborts the task even if other targets succeeded.
 
         Example:
-            async def check(target: Target, filename: str) -> bool:
+            async def check(target: Target, filename: str) -> None:
                 '''Check for a required file.'''
                 await target.command(["test", "-f", filename], cwd="~/app")
-                return False
 
-            results = await run.each(check, "app.conf")
+            await run.each(check, "app.conf")
+            failed = [t.name for t in run.targets if t.failed]
         """
         if not self.targets:
-            return {}
+            return
 
-        # Give each task fresh warning lists and share them across retries.
+        # Each target gets fresh task state shared across retries.
         settings = _settings(fn)
-        active = {
-            t.name: replace(t, **settings.overrides) for t in self.targets if self._status.get(t.name) != "FAILED"
-        }
+        active = {t.name: replace(t, **settings.overrides) for t in self.targets if not t.failed}
 
         # Keep the original selection as the denominator across tasks.
         if not active:
             raise PlaybookError("No remaining targets")
         reporter = output.TaskOutput(settings.title, f"{len(active)}/{len(self.targets)}", active, format_key=str)
-        results = await self._run_task(reporter, active, lambda name: fn(active[name], *args, **kwargs))
-        if not results:
+        await self._run_task(reporter, active, lambda name: fn(active[name], *args, **kwargs))
+        if all(t.failed for t in active.values()):
             raise PlaybookError("All targets failed")
-        return results
 
     def recap(self) -> int:
         """Print the current target totals to stderr and return the run status.
@@ -354,6 +349,14 @@ class Run:
             inputs never count as targets. Printing the recap preserves the
             accumulated state.
         """
-        counts = Counter(self._status.values())
+        counts: Counter[str] = Counter()
+        for target in self.targets:
+            if target.failed:
+                counts["FAILED"] += 1
+            elif target.changed:
+                counts["CHANGED"] += 1
+            elif target._state.started:
+                counts["OK"] += 1
+
         output.recap(len(self.targets), counts, self._warning_count)
         return int(bool(counts["FAILED"]) or self._map_failed)

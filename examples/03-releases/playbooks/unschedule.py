@@ -4,9 +4,9 @@ from pybarge import Run, Target, task
 
 
 @task("Remove daily snapshots from cron")
-async def unschedule(t: Target) -> bool:
+async def unschedule(t: Target) -> None:
     """Remove only the selected display's scheduled job."""
-    return await t.cron(name=f"pybarge-clock-{t.name}", present=False)
+    await t.cron(name=f"pybarge-clock-{t.name}", present=False)
 
 
 async def playbook(run: Run) -> None:

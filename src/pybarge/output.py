@@ -2,7 +2,7 @@
 
 import os
 import subprocess
-from collections.abc import Callable, Generator, Hashable, Iterable, Mapping
+from collections.abc import Callable, Generator, Hashable, Iterable, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 
 from rich.cells import cell_len
@@ -112,7 +112,7 @@ class TaskOutput[K: Hashable]:
         self._retries[key] = f"  (retry {number}/{limit})"
         self._refresh(key, "RETRY")
 
-    def result(self, key: K, status: str, detail: str = "", warnings: tuple[str, ...] = ()) -> None:
+    def result(self, key: K, status: str, detail: str = "", warnings: Sequence[str] = ()) -> None:
         """Save the final result and refresh its row on interactive terminals."""
         self._refresh(key, status, bool(warnings))
 

@@ -6,7 +6,7 @@ from pybarge import Run, Target, task
 
 
 @task("Stop clocks")
-async def stop(t: Target) -> bool:
+async def stop(t: Target) -> None:
     """Request a graceful stop and keep the last output for inspection."""
     if not re.fullmatch(r"[a-z][a-z0-9-]*", t.name):
         raise ValueError("Use a simple lowercase clock name")
@@ -26,7 +26,7 @@ async def stop(t: Target) -> bool:
         fi
         """
     )
-    return result.stdout == "changed\n"
+    t.mark_changed(result.stdout == "changed\n")
 
 
 async def playbook(run: Run) -> None:

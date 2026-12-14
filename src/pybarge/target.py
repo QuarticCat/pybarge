@@ -16,6 +16,23 @@ _CRON_SCRIPT = files(_remote).joinpath("cron.py").read_text(encoding="utf-8")
 type Vars = Mapping[str, object]
 
 
+@dataclass(slots=True)
+class _TargetState:
+    """Cumulative outcome shared by the target and its task copies."""
+
+    started: bool = False
+    changed: bool = False
+    failed: bool = False
+
+
+@dataclass(slots=True)
+class _TaskState:
+    """Changes and warnings shared by all attempts for one target and task."""
+
+    changed: bool = False
+    warnings: list[str] = field(default_factory=list)
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class Target:
     """One deployment target with its resolved settings and SSH connection.
@@ -41,6 +58,8 @@ class Target:
             Defaults to zero. Task overrides apply to the target passed to
             `Run.each` and leave the inventory values in `Run.targets` intact.
         retry_delay: Seconds between attempts. Defaults to five.
+        changed: Whether any task has recorded a change during this run.
+        failed: Whether the target has failed and will skip later tasks.
     """
 
     name: str
@@ -50,7 +69,38 @@ class Target:
     timeout: float | None = None
     retries: int = 0
     retry_delay: float = 5
-    _warnings: list[str] = field(default_factory=list, init=False, repr=False)
+
+    # dataclasses.replace shares the run state and initializes fresh task state.
+    _state: _TargetState = field(default_factory=_TargetState, kw_only=True, repr=False)
+    _task: _TaskState = field(default_factory=_TaskState, init=False, repr=False)
+
+    @property
+    def changed(self) -> bool:
+        """True once a change is recorded, even if this target later fails."""
+        return self._state.changed
+
+    @property
+    def failed(self) -> bool:
+        """True after a task fails on this target with no retries left."""
+        return self._state.failed
+
+    def mark_changed(self, changed: bool = True) -> None:
+        """Record a change for this target in the current `Run.each` task.
+
+        Call this after a command changes the target. `rsync` and `cron`
+        record their changes automatically. The task keeps its own change
+        flag across retries. `target.changed` reflects the entire run.
+
+        Args:
+            changed: Mark the task as changed when true. Passing `False`
+                leaves any earlier change intact.
+
+        Example:
+            result = await target.command(["./configure"])
+            target.mark_changed(result.stdout.strip() == "changed")
+        """
+        self._task.changed |= changed
+        self._state.changed |= changed
 
     def warn(self, message: str) -> None:
         """Record a warning alongside this target's current task result.
@@ -64,14 +114,13 @@ class Target:
                 a single line of up to 400 characters. Omit secrets.
 
         Returns:
-            None. The task must still return its own boolean change flag.
-            Warnings alone leave the target eligible for subsequent tasks.
+            None. Warnings leave the change flag and target eligibility intact.
 
         Example:
             if "owner" not in target.vars:
                 target.warn("No owner configured for this deployment")
         """
-        self._warnings.append(message)
+        self._task.warnings.append(message)
 
     async def command(
         self,
@@ -191,12 +240,14 @@ class Target:
         """
         return await self.command(["python3", "-I", "-c", dedent(script)], cwd=cwd, check=check, input=input)
 
-    async def rsync(self, src: str | os.PathLike[str], dest: str, *, extra_args: Sequence[str] = ()) -> bool:
-        """Upload a local file or directory over SSH and report whether it changed.
+    async def rsync(self, src: str | os.PathLike[str], dest: str, *, extra_args: Sequence[str] = ()) -> None:
+        """Upload a local file or directory over SSH.
 
         Transfers use archive mode and content checksums. Missing destination
         directories are created and extra files at the destination are kept.
         Both ends need rsync with `--mkpath` and `-s` support.
+        Creating the destination or updating files or metadata automatically
+        marks the task and target as changed.
 
         Args:
             src: Local path as a string or a path-like object such as
@@ -211,11 +262,6 @@ class Target:
                 for `--compress-level=`, `--timeout=`, `--bwlimit=`, `--include=`
                 and `--exclude=`. Filters are applied in the order given.
 
-        Returns:
-            True if rsync created the destination or updated files or
-            metadata, otherwise False. An upload task can return this flag
-            directly.
-
         Raises:
             TypeError: The source is not a text path, or options were
                 supplied as a single string or contain a non-string value.
@@ -228,9 +274,10 @@ class Target:
                 written to the destination may remain there.
 
         Example:
-            changed = await target.rsync("dist/", "~/app/", extra_args=["--exclude=*.map"])
+            await target.rsync("dist/", "~/app/", extra_args=["--exclude=*.map"])
         """
-        return await transport.rsync(self.host, os.fspath(src), dest, extra_args=extra_args, timeout=self.timeout)
+        changed = await transport.rsync(self.host, os.fspath(src), dest, extra_args=extra_args, timeout=self.timeout)
+        self.mark_changed(changed)
 
     async def cron(
         self,
@@ -239,8 +286,11 @@ class Target:
         schedule: str = "",
         command: str = "",
         present: bool = True,
-    ) -> bool:
+    ) -> None:
         """Create, update or remove one named job in the SSH user's crontab.
+
+        Installing a different crontab automatically marks the task and
+        target as changed. Removing a missing job has no effect.
 
         Pybarge manages the exact `# pybarge-name=<name>` marker and the job
         immediately below it. Other entries are left in place. Calls sharing
@@ -263,10 +313,6 @@ class Target:
                 schedule and command. Set to `False` to remove it. Removal
                 ignores both `schedule` and `command`.
 
-        Returns:
-            True if a different table was installed. Returns False when the
-            job already matches or removal was requested for a missing job.
-
         Raises:
             TypeError: The presence flag is not a boolean.
             ValueError: The name, schedule or command fails local validation.
@@ -280,10 +326,10 @@ class Target:
         Examples:
             # Install or update the job.
             job = f"refresh-{target.name}"
-            changed = await target.cron(name=job, schedule="0 8 * * *", command='cd "$HOME/app" && ./refresh')
+            await target.cron(name=job, schedule="0 8 * * *", command='cd "$HOME/app" && ./refresh')
 
             # Remove it in a later deployment.
-            removed = await target.cron(name=job, present=False)
+            await target.cron(name=job, present=False)
         """
         if not name.strip() or not name.isprintable():
             raise ValueError("Expected a nonempty single-line cron name")
@@ -303,4 +349,4 @@ class Target:
         result = await self.python(_CRON_SCRIPT, input=json.dumps({"name": name, "job": job}))
         if result.stdout not in ("changed\n", "unchanged\n"):
             raise RuntimeError("Unexpected response while updating crontab")
-        return result.stdout == "changed\n"
+        self.mark_changed(result.stdout == "changed\n")
