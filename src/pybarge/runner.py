@@ -16,7 +16,7 @@ from types import CoroutineType
 from typing import Concatenate
 
 from . import output
-from .inventory import Inventory, Settings, resolve, validate_retries, validate_retry_delay, validate_timeout
+from .inventory import Inventory, Overrides, Settings, resolve, validate_retries, validate_retry_delay, validate_timeout
 from .target import Target
 from .transport import Transport
 
@@ -33,20 +33,7 @@ class _Task:
     """Explicit task overrides shared by all inputs."""
 
     title: str
-    timeout: float | None | _INHERIT = _INHERIT
-    retries: int | _INHERIT = _INHERIT
-    retry_delay: float | _INHERIT = _INHERIT
-
-    def apply[T: (Target, Settings)](self, base: T) -> T:
-        """Apply only explicit overrides, keeping the inventory unchanged."""
-        if self.timeout is _INHERIT and self.retries is _INHERIT and self.retry_delay is _INHERIT:
-            return base
-        return replace(
-            base,
-            timeout=base.timeout if self.timeout is _INHERIT else self.timeout,
-            retries=base.retries if self.retries is _INHERIT else self.retries,
-            retry_delay=base.retry_delay if self.retry_delay is _INHERIT else self.retry_delay,
-        )
+    overrides: Overrides
 
 
 def task[F: Callable[..., object]](
@@ -95,17 +82,18 @@ def task[F: Callable[..., object]](
     if not isinstance(title, str) or not title.strip() or not title.isprintable():
         raise ValueError("Task titles must be nonempty single-line strings")
 
-    # Validate explicit options before resolving inherited values per input.
+    # Validate explicit options once, before applying them to individual targets.
+    overrides: Overrides = {}
     if timeout is not _INHERIT:
-        validate_timeout(timeout, "Task timeout")
+        overrides["timeout"] = validate_timeout(timeout, "Task timeout")
     if retries is not _INHERIT:
-        validate_retries(retries, "retries")
+        overrides["retries"] = validate_retries(retries, "retries")
     if retry_delay is not _INHERIT:
-        validate_retry_delay(retry_delay, "retry_delay")
+        overrides["retry_delay"] = validate_retry_delay(retry_delay, "retry_delay")
 
     def decorate(fn: F) -> F:
         """Store task settings on the original callable."""
-        setattr(fn, _TASK, _Task(title, timeout, retries, retry_delay))
+        setattr(fn, _TASK, _Task(title, overrides))
         return fn
 
     return decorate
@@ -113,7 +101,7 @@ def task[F: Callable[..., object]](
 
 def _settings(fn: Callable[..., object]) -> _Task:
     """Use the callable's name and default settings for undecorated tasks."""
-    return getattr(fn, _TASK, None) or _Task(getattr(fn, "__name__", type(fn).__name__))
+    return getattr(fn, _TASK, None) or _Task(getattr(fn, "__name__", type(fn).__name__), {})
 
 
 class Run:
@@ -270,7 +258,7 @@ class Run:
             run.each(upload, artifacts)
         """
         settings = _settings(fn)
-        keys = dict.fromkeys(items, settings.apply(self._defaults))
+        keys = dict.fromkeys(items, replace(self._defaults, **settings.overrides))
         if not keys:
             return {}
 
@@ -347,9 +335,11 @@ class Run:
         if not self.targets:
             return {}
 
-        # Keep overrides local to this task and collect warnings from the same targets.
+        # Give each task fresh warning lists and share them across retries.
         settings = _settings(fn)
-        active = {t.name: settings.apply(t) for t in self.targets if self._status.get(t.name) != "FAILED"}
+        active = {
+            t.name: replace(t, **settings.overrides) for t in self.targets if self._status.get(t.name) != "FAILED"
+        }
 
         # Keep the original selection as the denominator across tasks.
         if not active:
@@ -360,8 +350,7 @@ class Run:
 
         def report(name: str, future: Future[bool]) -> None:
             """Record the outcome and exclude failed targets from later tasks."""
-            # Drain this target's warnings before the next task can reuse it.
-            warnings = active[name]._take_warnings()
+            warnings = tuple(active[name]._warnings)
             self._warning_count += len(warnings)
 
             try:

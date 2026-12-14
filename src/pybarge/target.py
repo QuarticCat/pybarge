@@ -77,12 +77,6 @@ class Target:
         """
         self._warnings.append(message)
 
-    def _take_warnings(self) -> tuple[str, ...]:
-        """Collect this task's messages and clear them for the next task."""
-        warnings = tuple(self._warnings)
-        self._warnings.clear()
-        return warnings
-
     def command(
         self,
         argv: Sequence[str],

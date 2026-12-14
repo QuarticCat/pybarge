@@ -58,8 +58,9 @@ import fnmatch
 import math
 import re
 from collections.abc import Container, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
+from typing import TypedDict
 
 from .target import Target, Vars
 from .transport import Transport
@@ -90,6 +91,14 @@ class Settings:
     timeout: float | None = None
     retries: int = 0
     retry_delay: float = 5
+
+
+class Overrides(TypedDict, total=False):
+    """Only explicit settings override a parent, including None and zero."""
+
+    timeout: float | None
+    retries: int
+    retry_delay: float
 
 
 def _mapping(value: object, path: str, *reserved: str) -> Vars:
@@ -135,18 +144,14 @@ def validate_retry_delay(value: object, path: str) -> float:
 
 def _settings(values: dict[str, object], path: str, parent: Settings) -> Settings:
     """Extract execution settings and validate overrides before filtering."""
-    if not any(key in values for key in _SETTINGS):
-        return parent
-
-    # Inherited values were validated at the layer that supplied them.
-    timeout, retries, retry_delay = parent.timeout, parent.retries, parent.retry_delay
+    overrides: Overrides = {}
     if _TIMEOUT in values:
-        timeout = validate_timeout(values.pop(_TIMEOUT), f"{path}.{_TIMEOUT}")
+        overrides["timeout"] = validate_timeout(values.pop(_TIMEOUT), f"{path}.{_TIMEOUT}")
     if _RETRIES in values:
-        retries = validate_retries(values.pop(_RETRIES), f"{path}.{_RETRIES}")
+        overrides["retries"] = validate_retries(values.pop(_RETRIES), f"{path}.{_RETRIES}")
     if _RETRY_DELAY in values:
-        retry_delay = validate_retry_delay(values.pop(_RETRY_DELAY), f"{path}.{_RETRY_DELAY}")
-    return Settings(timeout, retries, retry_delay)
+        overrides["retry_delay"] = validate_retry_delay(values.pop(_RETRY_DELAY), f"{path}.{_RETRY_DELAY}")
+    return replace(parent, **overrides) if overrides else parent
 
 
 def _layer(value: object, path: str, parent: Settings) -> tuple[Vars, Settings, dict[str, object]]:
@@ -231,11 +236,3 @@ def resolve(
     target_names = _match(targets, by_name)
     selected = tuple(t for t in by_name.values() if t.group in group_names and t.name in target_names)
     return selected, settings
-
-
-def select(
-    inventory: object, groups: Sequence[str], targets: Sequence[str], transport: Transport
-) -> tuple[Target, ...]:
-    """Return the selected targets in inventory order."""
-    targets_in_order, _ = resolve(inventory, groups, targets, transport)
-    return targets_in_order
