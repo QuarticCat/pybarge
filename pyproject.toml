@@ -1,7 +1,7 @@
 [project]
 name = "pybarge"
 version = "0.1.0"
-description = "Agentless deployments in Python using OpenSSH and rsync"
+description = "Agentless deployments in Python using OpenSSH"
 readme = "README.md"
 requires-python = ">=3.15"
 license = "MIT"
@@ -23,6 +23,7 @@ classifiers = [
 ]
 
 [project.urls]
+Documentation = "https://github.com/QuarticCat/pybarge/tree/main/docs"
 Repository = "https://github.com/QuarticCat/pybarge"
 Issues = "https://github.com/QuarticCat/pybarge/issues"
 
@@ -40,11 +41,11 @@ line-length = 120
 
 [tool.pyrefly]
 search-path = ["src"]
-project-includes = ["src/**/*.py", "examples/**/*.py"]
+project-includes = ["src/**/*.py"]
 
 [build-system]
 requires = ["uv_build>=0.13,<0.14"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-source-include = ["examples/*/*/*.py", "examples/*/*.sh", "examples/*/README.md"]
+source-include = ["docs/*.md"]
