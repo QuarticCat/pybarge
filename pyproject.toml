@@ -6,7 +6,24 @@ readme = "README.md"
 requires-python = ">=3.15"
 license = "MIT"
 license-files = ["LICENSE"]
+authors = [{ name = "QuarticCat" }]
 dependencies = ["cappa>=0.33.0", "platformdirs>=4.15.0", "rich>=14"]
+
+# PyPI discovery and supported environments.
+keywords = ["deployment", "automation", "ssh", "rsync"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: System Administrators",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3.15",
+    "Topic :: System :: Systems Administration",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Repository = "https://github.com/QuarticCat/pybarge"
+Issues = "https://github.com/QuarticCat/pybarge/issues"
 
 [project.scripts]
 pybarge = "pybarge.cli:main"
