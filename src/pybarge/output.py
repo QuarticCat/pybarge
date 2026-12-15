@@ -4,11 +4,14 @@ import os
 import subprocess
 from collections.abc import Callable, Generator, Hashable, Iterable, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
+from typing import Literal
 
 from rich.cells import cell_len
 from rich.console import Console, Group
 from rich.live import Live
 from rich.text import Text
+
+type Message = tuple[Literal["INFO", "WARN"], str]
 
 # Let Rich detect stderr. NO_COLOR also disables bold and dim styling.
 console = Console(
@@ -24,6 +27,7 @@ _STYLES = {
     "CHANGED": "yellow",
     "OK": "green",
     "FAILED": "bold red",
+    "INFO": "cyan",
     "WARN": "bold yellow",
 }
 
@@ -112,19 +116,22 @@ class TaskOutput[K: Hashable]:
         self._retries[key] = f"  (retry {number}/{limit})"
         self._refresh(key, "RETRY")
 
-    def result(self, key: K, status: str, detail: str = "", warnings: Sequence[str] = ()) -> None:
-        """Save the final result and refresh its row on interactive terminals."""
+    def result(self, key: K, status: str, detail: str = "", messages: Sequence[Message] = ()) -> int:
+        """Save the final result and return its warning count for the recap."""
+        warnings = sum(level == "WARN" for level, _ in messages)
         self._refresh(key, status, bool(warnings))
 
-        # Warnings and errors stay attached to their input in the final log.
+        # Keep messages in call order and distinguish levels even in plain logs.
         line = self._line(key, status, self._width, bool(warnings))
         if key in self._retries:
             line.append(self._retries[key], "dim")
-        for warning in warnings:
-            line.append(f"\n      {label(warning, 400)}", "yellow")
+        for level, message in messages:
+            line.append(f"\n      {level}  ", _STYLES[level])
+            line.append(label(message, 400))
         if detail:
             line.append(f"\n      {detail}", "red")
         self._results[key] = line
+        return warnings
 
 
 def recap(total: int, counts: Mapping[str, int], warnings: int = 0) -> None:

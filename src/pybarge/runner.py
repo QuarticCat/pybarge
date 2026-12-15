@@ -138,7 +138,7 @@ class Run:
             """Only target outcomes and warnings contribute to the target recap."""
             status = "OK" if error is None else "FAILED"
             target = inputs[key]
-            warnings: Sequence[str] = ()
+            messages: Sequence[output.Message] = ()
             if isinstance(target, Target):
                 target._state.started = True
                 if error is not None:
@@ -146,10 +146,10 @@ class Run:
                 elif target._task.changed:
                     status = "CHANGED"
 
-                # Display only this task's warnings and count them once per run.
-                warnings = target._task.warnings
-                self._warning_count += len(warnings)
-            reporter.result(key, status, error or "", warnings)
+                messages = target._task.messages
+
+            # Count warnings once across all attempts for this input.
+            self._warning_count += reporter.result(key, status, error or "", messages)
 
         async def execute(key: K, settings: Target | Settings) -> None:
             """Release the slot before sleeping so other inputs can make progress."""
@@ -163,7 +163,7 @@ class Run:
                         started = True
                         result = await work(key)
 
-                # Collect warnings even when cancellation interrupts a retry delay.
+                # Keep messages even when cancellation interrupts a retry delay.
                 except asyncio.CancelledError:
                     if started:
                         report(key, "Cancelled")

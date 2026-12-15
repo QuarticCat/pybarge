@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from importlib.resources import files
 from textwrap import dedent
 
-from . import _remote, transport
+from . import _remote, output, transport
 from .transport import CommandResult
 
 _CRON_SCRIPT = files(_remote).joinpath("cron.py").read_text(encoding="utf-8")
@@ -27,10 +27,10 @@ class _TargetState:
 
 @dataclass(slots=True)
 class _TaskState:
-    """Changes and warnings shared by all attempts for one target and task."""
+    """Changes and messages shared by all attempts for one target and task."""
 
     changed: bool = False
-    warnings: list[str] = field(default_factory=list)
+    messages: list[output.Message] = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -86,16 +86,25 @@ class Target:
         self._task.changed |= changed
         self._state.changed |= changed
 
-    def warn(self, message: str) -> None:
-        """Report a warning without changing task status.
+    def info(self, message: str) -> None:
+        """Show a message under the target's result without affecting the recap.
 
-        Warnings appear in call order even on failure. Each counts in the recap.
+        Messages from all attempts appear in call order when the task finishes,
+        even on failure.
 
         Args:
             message: Diagnostic text condensed to one line of up to 400 characters.
                 Omit secrets.
         """
-        self._task.warnings.append(message)
+        self._task.messages.append(("INFO", message))
+
+    def warn(self, message: str) -> None:
+        """Report a warning without failing the target.
+
+        Each warning counts in the recap. Message formatting and ordering
+        follow `info`.
+        """
+        self._task.messages.append(("WARN", message))
 
     async def command(
         self,
