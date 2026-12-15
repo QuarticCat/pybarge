@@ -9,8 +9,7 @@ from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from functools import cache
-
-from platformdirs import user_runtime_path
+from pathlib import Path
 
 # Match rsync's eleven-character %i records. A leading dot can still
 # indicate a metadata update, but nine unchanged attributes are a no-op.
@@ -48,13 +47,24 @@ class CommandResult:
 def _ssh() -> tuple[str, ...]:
     """Prepare a private OpenSSH control socket on the first remote call."""
     args = ("ssh", "-T", "-o", "BatchMode=yes")
-    runtime = str(user_runtime_path("pybarge", ensure_exists=True))
+    runtime = Path.home() / ".pybarge" / "cp"
 
-    # Linux allows 108 bytes, including /%C (41), OpenSSH's temporary suffix (17)
+    # macOS allows 104 bytes, including /%C (41), OpenSSH's temporary suffix (17)
     # and the trailing NUL. OpenSSH also expands ${...} in the directory name.
-    if len(os.fsencode(runtime)) > 49 or "${" in runtime:
+    if len(os.fsencode(runtime)) > 45 or "${" in str(runtime):
         return args
-    path = runtime.replace("%", "%%") + "/%C"
+
+    # Fall back to the user's SSH settings if the socket cannot be kept private.
+    try:
+        for directory in (runtime.parent, runtime):
+            directory.mkdir(mode=0o700, exist_ok=True)
+            info = directory.lstat()
+            if info.st_uid != os.geteuid() or info.st_mode & 0o777 != 0o700:
+                return args
+    except OSError:
+        return args
+
+    path = str(runtime).replace("%", "%%") + "/%C"
     return (*args, "-o", "ControlMaster=auto", "-o", "ControlPersist=60s", "-S", path)
 
 

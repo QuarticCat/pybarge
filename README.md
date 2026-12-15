@@ -5,7 +5,7 @@ No agent is required on the remote host.
 
 ## Quick start
 
-Install pybarge on a Linux controller with Python 3.15+ and OpenSSH.
+Install pybarge on a Linux or macOS controller with Python 3.15+ and OpenSSH.
 The remote host needs a POSIX login shell and the tools your tasks use.
 
 ```sh
@@ -53,6 +53,10 @@ uv run pybarge inventory.py probe.py
 
 --> Recap  (1 target)  0 changed  1 unchanged  0 failed
 ```
+
+OpenSSH reuses connections for up to 60 seconds of idle time. If the control
+socket path under `~/.pybarge/cp/` is too long or the directory cannot be kept
+private, pybarge leaves connection reuse to your SSH configuration.
 
 ### Select targets
 
@@ -104,7 +108,7 @@ If all targets fail, the playbook stops.
 | `await t.command(argv)` | Literal arguments. Read output with `.stdout`. |
 | `await t.shell(script)` | Shell expansion, pipes and redirects. |
 | `await t.python(script)` | Isolated Python scripts. Requires remote `python3` 3.10+. |
-| `await t.rsync(src, dest)` | Uploads. Both ends need rsync with `--mkpath` and `-s`. |
+| `await t.rsync(src, dest)` | Uploads. Both ends need rsync with `--mkpath` and `-s`. On macOS, use `brew install rsync` if needed. |
 | `await t.cron(...)` | Named jobs. Requires remote Python 3.10+, a writable home and a Cronie-compatible `crontab`. |
 | `t.warn(message)` | Report a warning without failing the target. |
 
