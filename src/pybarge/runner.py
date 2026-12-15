@@ -30,8 +30,13 @@ class _Task:
     overrides: dict[str, Any]
 
 
+def _default_title(fn: Callable[..., object]) -> str:
+    """Use the function name or the class name of a callable instance."""
+    return getattr(fn, "__name__", type(fn).__name__)
+
+
 def task[F: Callable[..., Awaitable[object]]](
-    title: str,
+    title: str | None = None,
     *,
     timeout: float | None | _INHERIT = _INHERIT,
     retries: int | _INHERIT = _INHERIT,
@@ -43,7 +48,7 @@ def task[F: Callable[..., Awaitable[object]]](
     `Run.map` inherits only inventory retry settings.
 
     Args:
-        title: Display heading. Undecorated tasks use the function or class name.
+        title: Display heading. Defaults to the function or class name.
         timeout: Positive seconds per SSH or rsync call in `Run.each`.
             Use `None` to clear a limit. Local work has no timeout.
         retries: Extra attempts per target or distinct input (default 0).
@@ -59,18 +64,18 @@ def task[F: Callable[..., Awaitable[object]]](
         async def probe(target: Target) -> None:
             await target.command(["true"])
     """
-    if not isinstance(title, str) or not title.strip() or not title.isprintable():
+    if title is not None and (not isinstance(title, str) or not title.strip() or not title.isprintable()):
         raise ValueError("Task titles must be nonempty single-line strings")
 
     # Keep only explicit fields so defaults never overwrite inherited settings.
     options = {"timeout": timeout, "retries": retries, "retry_delay": retry_delay}
     explicit = {key: value for key, value in options.items() if value is not _INHERIT}
-    settings = validate_options(explicit, title)
+    settings = validate_options(explicit, title or "@task")
     overrides = {key: getattr(settings, key) for key in explicit}
 
     def decorate(fn: F) -> F:
         """Store task settings on the original callable."""
-        setattr(fn, _TASK, _Task(title, overrides))
+        setattr(fn, _TASK, _Task(title or _default_title(fn), overrides))
         return fn
 
     return decorate
@@ -80,7 +85,7 @@ def _settings(fn: Callable[..., object]) -> _Task:
     """Validate the async callable and resolve its task settings."""
     if not iscoroutinefunction(fn) and not iscoroutinefunction(type(fn).__call__):
         raise TypeError("Expected an async task function")
-    return getattr(fn, _TASK, None) or _Task(getattr(fn, "__name__", type(fn).__name__), {})
+    return getattr(fn, _TASK, None) or _Task(_default_title(fn), {})
 
 
 class Run:
