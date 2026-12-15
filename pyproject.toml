@@ -7,7 +7,7 @@ requires-python = ">=3.15"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "QuarticCat" }]
-dependencies = ["cappa>=0.33.0", "rich>=14"]
+dependencies = ["cappa>=0.33.0", "msgspec>=0.23.0", "rich>=14"]
 
 # PyPI discovery and supported environments.
 keywords = ["deployment", "automation", "ssh", "rsync"]

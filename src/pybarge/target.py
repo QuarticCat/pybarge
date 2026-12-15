@@ -60,7 +60,7 @@ class Target:
     retries: int = 0
     retry_delay: float = 5
 
-    # dataclasses.replace shares the run state and initializes fresh task state.
+    # copy.replace shares the run state and initializes fresh task state.
     _state: _TargetState = field(default_factory=_TargetState, kw_only=True, repr=False)
     _task: _TaskState = field(default_factory=_TaskState, init=False, repr=False)
 

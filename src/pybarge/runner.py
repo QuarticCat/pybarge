@@ -4,13 +4,14 @@ import asyncio
 import os
 from collections import Counter
 from collections.abc import Awaitable, Callable, Hashable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from copy import replace
+from dataclasses import dataclass
 from inspect import isasyncgen, isawaitable, iscoroutinefunction
 from types import CoroutineType
-from typing import Concatenate
+from typing import Any, Concatenate
 
 from . import output
-from .inventory import Inventory, Overrides, Settings, resolve, validate_retries, validate_retry_delay, validate_timeout
+from .inventory import Inventory, Settings, resolve, validate_options
 from .target import Target
 
 _TASK = "__pybarge_task__"
@@ -26,7 +27,7 @@ class _Task:
     """Explicit task overrides shared by all inputs."""
 
     title: str
-    overrides: Overrides
+    overrides: dict[str, Any]
 
 
 def task[F: Callable[..., Awaitable[object]]](
@@ -43,15 +44,15 @@ def task[F: Callable[..., Awaitable[object]]](
 
     Args:
         title: Display heading. Undecorated tasks use the function or class name.
-        timeout: Positive, finite seconds per SSH or rsync call in `Run.each`.
+        timeout: Positive seconds per SSH or rsync call in `Run.each`.
             Use `None` to clear a limit. Local work has no timeout.
         retries: Extra attempts per target or distinct input (default 0).
             Exceptions retry the entire function. Invalid returns never retry.
-        retry_delay: Nonnegative, finite seconds between attempts (default 5).
+        retry_delay: Nonnegative seconds between attempts (default 5).
 
     Raises:
-        TypeError: An execution option has the wrong type.
-        ValueError: The title or an option value is invalid.
+        ValueError: The title is invalid.
+        msgspec.ValidationError: An execution option is invalid.
 
     Example:
         @task("Check SSH access", timeout=10, retries=2, retry_delay=1)
@@ -61,14 +62,11 @@ def task[F: Callable[..., Awaitable[object]]](
     if not isinstance(title, str) or not title.strip() or not title.isprintable():
         raise ValueError("Task titles must be nonempty single-line strings")
 
-    # Validate explicit options once, before applying them to individual targets.
-    overrides: Overrides = {}
-    if timeout is not _INHERIT:
-        overrides["timeout"] = validate_timeout(timeout, "Task timeout")
-    if retries is not _INHERIT:
-        overrides["retries"] = validate_retries(retries, "retries")
-    if retry_delay is not _INHERIT:
-        overrides["retry_delay"] = validate_retry_delay(retry_delay, "retry_delay")
+    # Keep only explicit fields so defaults never overwrite inherited settings.
+    options = {"timeout": timeout, "retries": retries, "retry_delay": retry_delay}
+    explicit = {key: value for key, value in options.items() if value is not _INHERIT}
+    settings = validate_options(explicit, title)
+    overrides = {key: getattr(settings, key) for key in explicit}
 
     def decorate(fn: F) -> F:
         """Store task settings on the original callable."""
@@ -106,8 +104,9 @@ class Run:
         priority over globs. Matches within each filter are combined.
 
         Raises:
-            TypeError: An inventory layer, key or setting has an invalid type.
-            ValueError: An entry is invalid or a target name is duplicated.
+            TypeError: An inventory layer or key has an invalid type.
+            ValueError: A name, SSH alias or reserved key is invalid, or a target name is duplicated.
+            msgspec.ValidationError: An execution option is invalid.
 
         Example:
             run = Run(inventory, groups=["production"], targets=["api-*"])
