@@ -41,6 +41,10 @@ Relative sources start where you run the CLI. Remote destinations accept
 | `"scripts/"` | `~/app/hello.sh` |
 | `"scripts"` or `Path("scripts/")` | `~/app/scripts/hello.sh` |
 
+Pass one option per string, e.g. `extra_args=["-z", "--exclude=*.log"]`.
+Supported options are `-z`, `--compress` and the `--option=value` forms of
+`--compress-level`, `--timeout`, `--bwlimit`, `--include` and `--exclude`.
+
 ## Schedule a job
 
 **`schedule.py`** writes a daily timestamp at 06:15 server time.

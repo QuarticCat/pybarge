@@ -43,6 +43,7 @@ class Target:
     Attributes:
         name: Unique target name used for selection and reporting.
         host: Hostname or OpenSSH alias. Configure login details in SSH config.
+        group: Inventory group containing this target.
         vars: Read-only application settings, excluding reserved keys.
             Nested objects may be shared across targets.
         timeout: Seconds per SSH or rsync call, including connection time.

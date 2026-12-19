@@ -44,3 +44,9 @@ uv run python main.py
 `groups` and `targets` follow the [CLI filters](02-inventory.md#filters).
 `run.recap()` prints the summary and returns 1 if any target or map input
 failed, otherwise 0.
+
+If all targets fail, a target task returns a non-`None` value or a map
+input fails, the step raises `pybarge.runner.PlaybookError` before the
+example reaches `run.recap()`.
+
+For type annotations, import `Inventory`, `Target` and `CommandResult` from `pybarge`.

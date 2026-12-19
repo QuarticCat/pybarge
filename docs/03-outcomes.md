@@ -86,4 +86,7 @@ Each option takes its first explicit value from **`@task` → target →
 group `$vars` → inventory `$vars` → default**. Omit it to inherit.
 `retries=0` disables retries and `timeout=None` clears the time limit.
 
+Inside a task, `t.timeout`, `t.retries` and `t.retry_delay` include `@task`
+overrides. Targets in `run.targets` keep their inventory settings.
+
 [Contents](README.md) · [Shared work →](04-map.md)

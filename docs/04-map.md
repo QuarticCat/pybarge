@@ -45,10 +45,9 @@ Add `-g prod` and both targets share one result.
 - Use `[t.group for t in run.targets if not t.failed]` to build configs
   only for groups with active targets.
 - Map inputs must be hashable and appear in logs. Keep secrets out of them.
-- Map tasks inherit only inventory retry settings. If any input fails,
-  `run.map` waits for the rest, discards partial results and raises.
-
-For local commands, import `local` from `pybarge` and use `local.command`
-or `local.shell`. Local work has no pybarge timeout.
+- Map tasks inherit only inventory retry settings. Local work has no
+  pybarge timeout.
+- If any input fails, `run.map` waits for the rest, discards partial results
+  and raises.
 
 [Contents](README.md) · [Uploads and cron jobs →](05-operations.md)

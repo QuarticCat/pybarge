@@ -33,9 +33,14 @@ targets in parallel. All `user` calls finish before `home` starts.
 | `await t.shell('echo "$HOME"')` | `/home/alice` |
 | `await t.python("print(input().upper())", input="hello")` | `HELLO` |
 
-All three capture `stdout`, `stderr` and `returncode`. Pass data via `input`
-(UTF-8, no added newline). For `cwd` use `~`, `~/...` or an absolute path.
+All three return a `CommandResult` with `stdout`, `stderr` and `returncode`.
+Pass data via `input` (UTF-8, no added newline). For `cwd` use `~`, `~/...`
+or an absolute path.
 Only `t.python` needs remote Python 3.10+ (`python3 -I -c`).
+
+On the controller, use `from pybarge import local`, then
+`await local.command(["pwd"])` or `await local.shell('echo "$HOME"')`.
+Both accept relative paths for `cwd` and return a `CommandResult`.
 
 ## Messages
 

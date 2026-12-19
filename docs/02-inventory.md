@@ -1,7 +1,8 @@
 # 2. Inventory and vars
 
-Each target has a unique name, belongs to one group and uses its name
-as the SSH host by default. This example runs locally.
+`run.each` passes each task a `Target` with a unique name (`t.name`), a group
+(`t.group`) and an SSH host (`t.host`, defaulting to `t.name`).
+This example runs locally.
 
 **`hosts.py`**
 
@@ -47,6 +48,7 @@ pybarge hosts.py greet.py
 For each key, `t.vars` uses the first value from **target → group `$vars`
 → inventory `$vars`**. Overrides replace whole values, including lists and
 dictionaries. Keys starting with `$` are reserved and excluded from `t.vars`.
+The mapping is read-only, but nested objects may be shared across targets.
 
 ## Filters
 
