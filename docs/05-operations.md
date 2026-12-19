@@ -1,7 +1,8 @@
 # 5. Uploads and cron jobs
 
 Use [`inventory.py`](../README.md#quick-start) with a test account and
-unused paths and job names. Both operations track changes automatically.
+unused paths and job names. Both operations update [`t.changed`](03-outcomes.md#skip-work-on-unchanged-targets)
+automatically and return `None`.
 
 ## Upload a script
 
@@ -12,6 +13,9 @@ Both ends need rsync with `--mkpath` and `-s` support.
 ```python
 async def greet(t):
     await t.rsync("hello.sh", "~/pybarge-demo/")
+    if not t.changed:
+        return
+
     result = await t.command(["sh", "hello.sh"], cwd="~/pybarge-demo")
     t.info(result.stdout)
 
@@ -25,9 +29,12 @@ printf 'echo "Hello, world!"\n' > hello.sh
 pybarge inventory.py upload.py
 ```
 
+Run the playbook again to skip the greeting if nothing changed.
+rsync creates missing directories and keeps extra files at the destination.
+Directory creation, file updates and metadata changes all count as changes.
+
 Relative sources start where you run the CLI. Remote destinations accept
-`~`, `~/...` or absolute paths. rsync creates missing directories and keeps
-extra files at the destination.
+`~`, `~/...` or absolute paths.
 
 | Source | Where `scripts/hello.sh` lands under `~/app/` |
 | --- | --- |

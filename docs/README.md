@@ -6,7 +6,7 @@ a chapter supplies its own. Inventories and playbooks run on your computer
 
 1. [Tasks and commands](01-tasks.md) — run commands and log results.
 2. [Inventory and vars](02-inventory.md) — select targets and share defaults.
-3. [Changes and retries](03-outcomes.md) — report changes and handle failures.
+3. [Changes and retries](03-outcomes.md) — skip work on unchanged targets and handle failures.
 4. [Shared work](04-map.md) — generate one configuration per environment.
 5. [Uploads and cron jobs](05-operations.md) — copy a script or schedule a job.
 

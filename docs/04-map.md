@@ -42,7 +42,8 @@ pybarge environments.py config.py
 input. Each `show` receives `{"prod": "ENV=prod", "dev": "ENV=dev"}`.
 Add `-g prod` and both targets share one result.
 
-- `run.targets` keeps the original selection, including failed targets.
+- Use `[t.group for t in run.targets if not t.failed]` to build configs
+  only for groups with active targets.
 - Map inputs must be hashable and appear in logs. Keep secrets out of them.
 - Map tasks inherit only inventory retry settings. If any input fails,
   `run.map` waits for the rest, discards partial results and raises.

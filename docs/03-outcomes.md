@@ -25,8 +25,17 @@ pybarge inventory.py mkdir.py
 Nonzero exits raise by default. `check=False` lets you inspect the status.
 SSH exit 255 and signal termination still raise.
 
-Each step reports its own changes. `t.changed` stays true across steps.
-The recap counts each target once, with failure taking precedence.
+`t.command`, `t.shell` and `t.python` leave change tracking to you.
+If a command prints `changed` when it updates a file, use
+`t.mark_changed(result.stdout.strip() == "changed")`.
+
+## Skip work on unchanged targets
+
+`t.changed` starts as `False` for each target and stays `True` after the first
+change in a run. Later steps, retries and `t.mark_changed(False)` never reset it.
+Use `if not t.changed: return` to [skip the rest of a task](05-operations.md#upload-a-script).
+Each step reports only its own changes, so an early return with no changes
+shows `OK`.
 
 ## Retry a failed task
 
@@ -58,7 +67,12 @@ on that target. Only retry work that's safe to repeat, since a timed-out
 command may still be running remotely.
 
 After retries, failed targets skip later steps and the CLI exits with 1.
-If all targets fail, the playbook stops.
+If all targets fail, the playbook stops. The recap counts each target once,
+with failure taking precedence over changes.
+
+`run.targets` keeps the original selection, including failed targets.
+List successful targets that changed with
+`[t.name for t in run.targets if t.changed and not t.failed]`.
 
 ## Defaults
 
