@@ -5,10 +5,10 @@ import os
 import re
 import shlex
 import signal
+import stat
 from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass
-from functools import cache
 from pathlib import Path
 
 # Match rsync's eleven-character %i records. A leading dot can still
@@ -43,29 +43,22 @@ class CommandResult:
     stderr: str
 
 
-@cache
 def _ssh() -> tuple[str, ...]:
-    """Prepare a private OpenSSH control socket on the first remote call."""
+    """Use a private per-user directory for OpenSSH control sockets."""
     args = ("ssh", "-T", "-o", "BatchMode=yes")
-    runtime = Path.home() / ".pybarge" / "cp"
+    uid = os.geteuid()
+    runtime = Path(f"/tmp/pybarge-{uid}")
 
-    # macOS allows 104 bytes, including /%C (41), OpenSSH's temporary suffix (17)
-    # and the trailing NUL. OpenSSH also expands ${...} in the directory name.
-    if len(os.fsencode(runtime)) > 45 or "${" in str(runtime):
-        return args
-
-    # Fall back to the user's SSH settings if the socket cannot be kept private.
+    # Recheck on each call because /tmp can be cleaned between commands.
     try:
-        for directory in (runtime.parent, runtime):
-            directory.mkdir(mode=0o700, exist_ok=True)
-            info = directory.lstat()
-            if info.st_uid != os.geteuid() or info.st_mode & 0o777 != 0o700:
-                return args
+        runtime.mkdir(mode=0o700, exist_ok=True)
+        info = runtime.lstat()
     except OSError:
         return args
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != uid or info.st_mode & 0o777 != 0o700:
+        return args
 
-    path = str(runtime).replace("%", "%%") + "/%C"
-    return (*args, "-o", "ControlMaster=auto", "-o", "ControlPersist=60s", "-S", path)
+    return (*args, "-o", "ControlMaster=auto", "-o", "ControlPersist=60s", "-S", f"{runtime}/%C")
 
 
 def _from_home(path: str) -> bool:

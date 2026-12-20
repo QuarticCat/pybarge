@@ -15,9 +15,9 @@ a chapter supplies its own. Inventories and playbooks run on your computer
 Use a POSIX login shell on the target. Set the user, key and port in your
 SSH config. Check access with `ssh -T -o BatchMode=yes web01 true`.
 
-pybarge reuses idle connections for up to 60 seconds. If the socket path
-under `~/.pybarge/cp/` is too long or the directory can't be kept private,
-your SSH settings control reuse.
+pybarge reuses idle connections for up to 60 seconds. It stores control
+sockets in `/tmp/pybarge-<UID>/` on the controller. If that directory is
+unavailable or isn't private to your user, your SSH settings control reuse.
 
 ## Run from Python
 
